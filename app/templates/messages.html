@@ -1,11 +1,19 @@
 {% extends "base.html" %}
 
+{% from 'pickers.html' import fields %}
 {% block content %}
-<div class="page-heading">
-    <div><div class="eyebrow">На связи с командой</div><h2>Сообщения</h2><p class="page-description">Объявления и напоминания — в нужное время.</p></div>
-    <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addMessageModal">＋ Создать сообщение</button>
+<section class="hero"><div class="rink" aria-hidden="true"><div class="puck"></div></div>
+<h1>Сообщения</h1>
+
+<div class="actions">
+    <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addMessageModal">
+        <i class="icon plus"></i>Создать сообщение
+    </button>
 </div>
-<!-- Таблица запланированных сообщений -->
+</section>
+
+<section class="panel">
+{% if messages %}
 <div class="table-responsive">
     <table class="table">
         <thead>
@@ -62,26 +70,28 @@
                 <td class="text-center">
                     <div class="btn-group" role="group">
                         <button class="btn btn-sm btn-success" onclick="sendMessageNow({{ message.id }})" title="Отправить сейчас">
-                            📤
+                            <i class="icon send"></i>
                         </button>
                         <button class="btn btn-sm btn-info" onclick="editMessage({{ message.id }})" title="Редактировать">
-                            ✏️
+                            <i class="icon pencil"></i>
                         </button>
                         <button class="btn btn-sm btn-warning" onclick="toggleMessage({{ message.id }})" title="Активировать/Деактивировать">
-                            {% if message.is_active %}⏸️{% else %}▶️{% endif %}
+                            {% if message.is_active %}<i class="icon pause"></i>{% else %}<i class="icon play"></i>{% endif %}
                         </button>
                         <button class="btn btn-sm btn-danger" onclick="deleteMessage({{ message.id }})" title="Удалить">
-                            🗑️
+                            <i class="icon trash-2"></i>
                         </button>
                     </div>
                 </td>
             </tr>
-            {% else %}
-            <tr><td colspan="6" class="empty-state"><strong>Здесь будут сообщения команде</strong><p>Создайте объявление и отправьте его сейчас или по расписанию.</p></td></tr>
             {% endfor %}
         </tbody>
     </table>
 </div>
+{% else %}
+<div class="empty"><i class="icon message-square"></i><h2>Нет запланированных сообщений</h2></div>
+{% endif %}
+</section>
 
 <!-- Модальное окно для создания/редактирования сообщения -->
 <div class="modal fade" id="addMessageModal" tabindex="-1">
@@ -117,15 +127,7 @@
                     </div>
                     
                     <div id="scheduleFields" style="display: none;">
-                        <div class="mb-3">
-                            <label for="scheduled_date" class="form-label">Дата</label>
-                            <input type="date" class="form-control" id="scheduled_date" name="scheduled_date">
-                        </div>
-                        
-                        <div class="mb-3">
-                            <label for="scheduled_time" class="form-label">Время</label>
-                            <input type="time" class="form-control" id="scheduled_time" name="scheduled_time" step="60">
-                        </div>
+                        {{ fields('scheduled') }}
                         
                         <div class="mb-3">
                             <label for="repeat_type" class="form-label">Периодичность</label>
@@ -180,16 +182,20 @@
     </div>
 </div>
 
+<script src="/static/calendar.js" defer></script>
 <script>
 function toggleScheduleFields() {
     const sendScheduled = document.getElementById('send_scheduled').checked;
     const scheduleFields = document.getElementById('scheduleFields');
+    document.getElementById('scheduled_time').disabled = !sendScheduled;
     if (sendScheduled) {
         scheduleFields.style.display = 'block';
     } else {
         scheduleFields.style.display = 'none';
     }
 }
+
+toggleScheduleFields();
 
 function toggleRepeatDays() {
     const repeatType = document.getElementById('repeat_type').value;
@@ -217,9 +223,11 @@ document.getElementById('messageForm').addEventListener('submit', function(e) {
     if (sendMode === 'scheduled') {
         const date = formData.get('scheduled_date');
         const time = formData.get('scheduled_time');
-        if (date && time) {
-            data.scheduled_time = date + 'T' + time;
+        if (!date) {
+            alert('Выберите дату отправки');
+            return;
         }
+        data.scheduled_time = date + 'T' + time;
         data.repeat_type = formData.get('repeat_type');
         
         if (data.repeat_type === 'weekly') {
@@ -368,6 +376,7 @@ function deleteMessage(messageId) {
 // Сброс формы при закрытии модального окна
 document.getElementById('addMessageModal').addEventListener('hidden.bs.modal', function() {
     document.getElementById('messageForm').reset();
+    document.getElementById('scheduled_date').value = '';
     document.getElementById('message_id').value = '';
     document.getElementById('modalTitle').textContent = 'Создать сообщение';
     document.getElementById('send_now').checked = true;

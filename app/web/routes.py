@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..models import (
-    EventType,
     Training,
     Registration,
     JerseyType,
@@ -21,45 +20,15 @@ from ..models import (
     TeamAssignment,
     ScheduledMessage,
     RepeatType,
-    SeasonPass,
-    TrainingMessage,
-    TrainingDecline,
-    PassOffer,
 )
 from ..database import get_db, session_scope
-from ..roster import (
-    JERSEY_LABELS, JERSEY_ORDER, MONTHS_RU, POSITION_LABELS, POSITION_RANK,
-    TELEGRAM_HARD_LIMIT, build_roster_view, period_start_for, render_roster_text,
-    telegram_length,
-)
-from ..settings import as_int, get_settings
 from ..config import Config
 from ..bot.weekly_posts import send_weekly_training_post
-from ..bot.roster_message import (
-    delete_roster_message, publish_roster, schedule_roster_update,
-)
 from .security import require_login, json_error
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-# Наборы допустимых значений выводятся из перечислений: при добавлении цвета или амплуа
-# правку не придётся повторять в пяти местах.
-JERSEY_VALUES = [item.value for item in JerseyType]
-POSITION_VALUES = [item.value for item in PositionType]
-
-_JERSEY_RANK_BY_VALUE = {jersey.value: index for index, jersey in enumerate(JERSEY_ORDER)}
-_POSITION_RANK_BY_VALUE = {position.value: rank for position, rank in POSITION_RANK.items()}
-
-
-def _jersey_rank(value):
-    """Ранг цвета для сортировки; без цвета — в конец."""
-    return _JERSEY_RANK_BY_VALUE.get(value, len(_JERSEY_RANK_BY_VALUE))
-
-
-def _position_rank(value):
-    return _POSITION_RANK_BY_VALUE.get(value, len(_POSITION_RANK_BY_VALUE))
 
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] / "templates"))
 
@@ -143,10 +112,6 @@ async def index(
         context={
             'upcoming_trainings': upcoming_trainings,
             'past_trainings': past_trainings,
-            # Список амплуа приходит с сервера, чтобы значения не пришлось
-            # дублировать в шаблоне при следующем изменении перечисления.
-            'positions': [(item.value, POSITION_LABELS[item]) for item in PositionType],
-            'settings': await get_settings(session),
         },
     )
 
@@ -155,32 +120,18 @@ async def index(
 async def add_training(
     date_time: str = Form(...),
     max_participants: str = Form(...),
-    # Поля шапки списка. Пусто = взять значение по умолчанию из настроек,
-    # поэтому старые клиенты, присылающие только дату и лимит, продолжают работать.
-    end_time: str = Form(None),
-    venue: str = Form(None),
-    signup_deadline_text: str = Form(None),
-    event_type: str = Form(EventType.TRAINING.value),
     session: AsyncSession = Depends(get_db),
     _: bool = Depends(require_login),
 ):
     try:
-        event_type = EventType(event_type or EventType.TRAINING.value).value
         training = Training(
             date_time=datetime.strptime(date_time, '%Y-%m-%dT%H:%M'),
             max_participants=int(max_participants),
-            event_type=event_type,
-            end_time=datetime.strptime(end_time, '%H:%M').time() if end_time else None,
-            venue=(venue or '').strip() or None,
-            signup_deadline_text=(signup_deadline_text or '').strip() or None,
         )
         session.add(training)
         await session.commit()
 
-        # Публикуем список сразу. Сбой Telegram не должен мешать созданию тренировки:
-        # список всегда можно опубликовать кнопкой вручную.
-        published = await publish_roster(training.id)
-        return {'success': True, 'roster_published': published}
+        return {'success': True}
     except Exception as e:
         logger.error(f"Error adding training: {e}")
         await session.rollback()
@@ -198,13 +149,10 @@ async def delete_training(
         .options(
             selectinload(Training.registrations),
             selectinload(Training.team_assignments),
-            selectinload(Training.messages),
         )
         .where(Training.id == training_id)
     )).scalars().first()
     if training:
-        # Сообщение убираем до удаления записи: после неё мы уже не узнаем message_id.
-        await delete_roster_message(training_id)
         await session.delete(training)
         await session.commit()
     return {'success': True}
@@ -224,46 +172,23 @@ async def get_participants(
     if not training:
         return JSONResponse(status_code=404, content={'error': 'Training not found'})
 
-    # Раньше здесь было два запроса на КАЖДОГО участника. Забираем всё пачками:
-    # список растёт до трёх десятков человек, и с составом станет только длиннее.
-    user_ids = {reg.user_id for reg in training.registrations}
-    assignments = {}
-    prefs_by_user = {}
-    roster_ids = set()
-    pass_holders = set()
-    if user_ids:
-        assignments = {a.user_id: a for a in (await session.execute(
-            select(TeamAssignment)
-            .where(TeamAssignment.training_id == training_id)
-            .where(TeamAssignment.user_id.in_(user_ids))
-        )).scalars().all()}
-        prefs_by_user = {p.user_id: p for p in (await session.execute(
-            select(UserPreferences).where(UserPreferences.user_id.in_(user_ids))
-        )).scalars().all()}
-        roster_ids = set((await session.execute(
-            select(Player.user_id)
-            .where(Player.user_id.in_(user_ids))
-            .where(Player.is_roster_member.is_(True))
-        )).scalars().all())
-        pass_holders = set((await session.execute(
-            select(SeasonPass.user_id)
-            .where(SeasonPass.period_start == period_start_for(training.date_time))
-            .where(SeasonPass.user_id.in_(user_ids))
-        )).scalars().all())
-
     participants = []
     for reg in training.registrations:
         # Используем display_name если есть, иначе username
         display_name = reg.display_name or reg.username or 'Без имени'
 
-        team_assignment = assignments.get(reg.user_id)
+        # Получаем статус team_assigned из таблицы TeamAssignment
+        team_assignment = (await session.execute(
+            select(TeamAssignment).filter_by(training_id=training_id, user_id=reg.user_id)
+        )).scalars().first()
         team_assigned = team_assignment.team_assigned if team_assignment else False
 
         # Сохранённые предпочтения игрока (для подстановки при отображении и при записи)
-        user_prefs = prefs_by_user.get(reg.user_id)
+        user_prefs = (await session.execute(
+            select(UserPreferences).filter_by(user_id=reg.user_id)
+        )).scalars().first()
         preferred_jersey = user_prefs.preferred_jersey_type.value if user_prefs and user_prefs.preferred_jersey_type else None
         preferred_position = user_prefs.preferred_position_type.value if user_prefs and user_prefs.preferred_position_type else None
-        has_pass = reg.user_id in pass_holders
 
         participants.append({
             'id': reg.id,
@@ -278,22 +203,8 @@ async def get_participants(
             'preferred_position_type': preferred_position,
             'goalkeeper': reg.goalkeeper,
             'team_assigned': team_assigned,
-            'paid': reg.paid or has_pass,
-            'roster_member': reg.user_id in roster_ids,
-            'has_pass': has_pass,
-            # Подтвердил ли игрок сам, а не был внесён администратором
-            'self_registered': reg.self_registered,
+            'paid': reg.paid
         })
-
-    # Порядок раньше не задавался вообще: его определял Postgres, и он не был
-    # стабилен после UPDATE — строки прыгали после сохранения маек. Сортируем так же,
-    # как в опубликованном списке: вратари, потом цвет, потом амплуа.
-    participants.sort(key=lambda p: (
-        not p['goalkeeper'],
-        _jersey_rank(p['jersey_type'] or p['preferred_jersey_type']),
-        _position_rank(p['position_type'] or p['preferred_position_type']),
-        p['id'],
-    ))
 
     return {
         'training_date': training.date_time.strftime('%d.%m.%Y %H:%M'),
@@ -327,23 +238,17 @@ async def save_jerseys(
 
         # Сохраняем выбранные майки и команды в базу данных
         for registration in training.registrations:
-            # Ключом стал id регистрации: раньше сопоставление шло по строке
-            # display_name, и два однофамильца молча схлопывались в одну запись.
-            # Ключ по имени пока тоже принимается — у кого-то в браузере может
-            # остаться закешированный старый JS.
+            # Получаем отображаемое имя для поиска
             display_name = registration.display_name or registration.username
-            selection = (
-                participant_selections.get(str(registration.id))
-                or participant_selections.get(display_name)
-            )
-            if selection:
+            if display_name in participant_selections:
+                selection = participant_selections[display_name]
 
                 # Сохраняем майку
-                if 'jersey' in selection and selection['jersey'] in JERSEY_VALUES:
+                if 'jersey' in selection and selection['jersey'] in ['light', 'dark', 'blue', 'yellow']:
                     registration.jersey_type = JerseyType(selection['jersey'])
 
                 # Сохраняем амплуа
-                if 'position' in selection and selection['position'] in POSITION_VALUES:
+                if 'position' in selection and selection['position'] in ['forward', 'defender']:
                     registration.position_type = PositionType(selection['position'])
 
                 # Устанавливаем флаг назначения команды в таблице TeamAssignment
@@ -367,11 +272,11 @@ async def save_jerseys(
                     session.add(team_assignment)
 
                 if registration.goalkeeper:
-                    if 'jersey' in selection and selection['jersey'] in JERSEY_VALUES:
+                    if 'jersey' in selection and selection['jersey'] in ['light', 'dark', 'blue', 'yellow']:
                         logger.info(f"✅ Параметры сохранены для вратаря {display_name}")
                 else:
-                    has_jersey = 'jersey' in selection and selection['jersey'] in JERSEY_VALUES
-                    has_position = 'position' in selection and selection['position'] in POSITION_VALUES
+                    has_jersey = 'jersey' in selection and selection['jersey'] in ['light', 'dark', 'blue', 'yellow']
+                    has_position = 'position' in selection and selection['position'] in ['forward', 'defender']
 
                     logger.info(f"🔍 Проверка для полевого игрока {display_name}: jersey={has_jersey}, position={has_position}")
 
@@ -384,7 +289,6 @@ async def save_jerseys(
         # после успешной отправки уведомления
 
         await session.commit()
-        schedule_roster_update(training_id)
 
         return {'success': True, 'message': 'Майки и команды сохранены в базе данных'}
 
@@ -527,7 +431,7 @@ async def send_notifications(
 
                     # Добавляем амплуа для полевых игроков
                     if not registration.goalkeeper and registration.position_type:
-                        position_text = POSITION_LABELS.get(registration.position_type, "—")
+                        position_text = "Нап" if registration.position_type.value == 'forward' else "Зщ"
                         message += f"🏒 Ваше амплуа: {position_text}\n"
 
                     message += f"👥 Всего участников: {len(training.registrations)}/{training.max_participants}"
@@ -627,7 +531,6 @@ async def send_notifications(
 
         # Сохраняем изменения в базе данных
         await session.commit()
-        schedule_roster_update(training_id)
 
         if success_count > 0:
             return {
@@ -753,25 +656,10 @@ async def bulk_register_players(
             )
 
         # Проверяем лимит вратарей
-        # Лимит вынесен в настройки: раньше здесь было жёстко 2, но в реальном
-        # составе вратарей четверо. Проверка остаётся — она ловит опечатки.
-        max_goalkeepers = as_int(await get_settings(session), 'roster.max_goalkeepers')
         current_goalkeepers = sum(1 for reg in training.registrations if reg.goalkeeper)
         new_goalkeepers = sum(1 for player in players if player.get('goalkeeper', False))
-        if current_goalkeepers + new_goalkeepers > max_goalkeepers:
-            return json_error(f'Максимум {max_goalkeepers} вратарей на тренировку', 400)
-
-        # Владельцев абонемента получаем одним запросом до цикла
-        bulk_pass_holders = set()
-        candidate_ids = [
-            int(p['user_id']) for p in players if p.get('user_id') is not None
-        ]
-        if candidate_ids:
-            bulk_pass_holders = set((await session.execute(
-                select(SeasonPass.user_id)
-                .where(SeasonPass.period_start == period_start_for(training.date_time))
-                .where(SeasonPass.user_id.in_(candidate_ids))
-            )).scalars().all())
+        if current_goalkeepers + new_goalkeepers > 2:
+            return json_error('Максимум 2 вратаря на тренировку', 400)
 
         # Добавляем игроков
         added_count = 0
@@ -791,16 +679,14 @@ async def bulk_register_players(
                     select(UserPreferences).filter_by(user_id=user_id)
                 )).scalars().first()
 
-                # Создаем новую регистрацию.
-                # Абонемент покрывает весь месяц, поэтому оплата отмечается сразу.
+                # Создаем новую регистрацию
                 registration = Registration(
                     training_id=training_id,
                     user_id=user_id,
                     username=player.get('username', ''),
                     display_name=player.get('display_name') or player.get('username', ''),
                     goalkeeper=player.get('goalkeeper', False),
-                    registered_at=datetime.now(),
-                    paid=user_id in bulk_pass_holders,
+                    registered_at=datetime.now()
                 )
 
                 # Применяем предпочтения пользователя
@@ -837,7 +723,6 @@ async def bulk_register_players(
                 added_count += 1
 
         await session.commit()
-        schedule_roster_update(training_id)
 
         return {
             'success': True,
@@ -1017,7 +902,6 @@ async def remove_participant(
         # Удаляем регистрацию
         await session.delete(registration)
         await session.commit()
-        schedule_roster_update(training_id)
 
         return {
             'success': True,
@@ -1057,9 +941,8 @@ async def rename_participant(
         # Если новое имя пустое, используем текущее отображаемое имя
         new_name = new_name_input or registration.display_name or registration.username or 'Без имени'
 
-        # Лимит вратарей берётся из настроек, а не жёстко из кода
+        # Проверяем лимит вратарей (максимум 2)
         if is_goalkeeper:
-            max_goalkeepers = as_int(await get_settings(session), 'roster.max_goalkeepers')
             current_goalkeepers = (await session.execute(
                 select(func.count())
                 .select_from(Registration)
@@ -1069,8 +952,8 @@ async def rename_participant(
                     Registration.id != participant_id,
                 )
             )).scalar_one()
-            if current_goalkeepers >= max_goalkeepers:
-                return json_error(f'Максимум {max_goalkeepers} вратарей на тренировку', 400)
+            if current_goalkeepers >= 2:
+                return json_error('Максимум 2 вратаря на тренировку', 400)
 
         # Обновляем отображаемое имя и статус вратаря в регистрации
         registration.display_name = new_name
@@ -1087,7 +970,6 @@ async def rename_participant(
         user_prefs.goalkeeper = is_goalkeeper
 
         await session.commit()
-        schedule_roster_update(training_id)
 
         return {
             'success': True,
@@ -1130,9 +1012,9 @@ async def remember_participant_preferences(
         jersey_type = data.get('jersey_type')
         position_type = data.get('position_type')
 
-        if jersey_type is not None and jersey_type not in JERSEY_VALUES:
+        if jersey_type not in ('light', 'dark', 'blue', 'yellow') and jersey_type is not None:
             return json_error('Invalid jersey_type', 400)
-        if position_type is not None and position_type not in POSITION_VALUES and not registration.goalkeeper:
+        if position_type not in ('forward', 'defender') and position_type is not None and not registration.goalkeeper:
             return json_error('Invalid position_type', 400)
 
         user_prefs = (await session.execute(
@@ -1146,21 +1028,8 @@ async def remember_participant_preferences(
             user_prefs.preferred_jersey_type = JerseyType(jersey_type)
         if not registration.goalkeeper and position_type is not None:
             user_prefs.preferred_position_type = PositionType(position_type)
-        user_prefs.goalkeeper = registration.goalkeeper
-
-        # «Запомнить» означает «это наш постоянный игрок», поэтому заодно вносим его
-        # в состав. Без этого сохранённые цвет и амплуа никак не влияли на список:
-        # он строится по флагу is_roster_member, и игрок оставался в резерве.
-        player = (await session.execute(
-            select(Player).where(Player.user_id == registration.user_id)
-        )).scalars().first()
-        if player is not None:
-            player.is_roster_member = True
-            player.goalkeeper = registration.goalkeeper
 
         await session.commit()
-        # Предпочтения задают цвет и амплуа, а значит и порядок строк в списке
-        schedule_roster_update(training_id)
 
         participant_name = registration.display_name or registration.username or 'Без имени'
         return {
@@ -1200,7 +1069,6 @@ async def mark_participant_paid(
         registration.paid = True
 
         await session.commit()
-        schedule_roster_update(training_id)
 
         participant_name = registration.display_name or registration.username or 'Без имени'
 
@@ -1215,287 +1083,6 @@ async def mark_participant_paid(
         return json_error(e, 500)
 
 
-@router.get('/training/{training_id}/roster/preview')
-async def preview_roster(
-    training_id: int,
-    session: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_login),
-):
-    """Текст списка ровно в том виде, в каком он уйдёт в Telegram.
-
-    Возвращается именно строка от общего рендерера, а не пересобранная на клиенте
-    разметка: иначе предпросмотр и сообщение неизбежно разъедутся.
-    """
-    try:
-        training = await session.get(Training, training_id)
-        if not training:
-            return json_error('Training not found', 404)
-
-        settings = await get_settings(session)
-        view = await build_roster_view(session, training, settings)
-        text = render_roster_text(view)
-        return {
-            'success': True,
-            'text': text,
-            'length': telegram_length(text),
-            'limit': TELEGRAM_HARD_LIMIT,
-            'warnings': view.warnings,
-        }
-    except Exception as e:
-        logger.error(f"Error building roster preview: {e}")
-        return json_error(e, 500)
-
-
-@router.post('/training/{training_id}/roster/publish')
-async def publish_roster_message(
-    training_id: int,
-    session: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_login),
-):
-    """Публикует список заново.
-
-    Аварийный выход на случай, когда сообщение удалили из канала, бот на момент
-    создания тренировки лежал, или у него отобрали права и строка помечена disabled.
-    """
-    try:
-        training = await session.get(Training, training_id)
-        if not training:
-            return json_error('Training not found', 404)
-
-        # Снимаем метку недоступности: раз админ жмёт кнопку, права могли вернуть.
-        rows = (await session.execute(
-            select(TrainingMessage).where(TrainingMessage.training_id == training_id)
-        )).scalars().all()
-        for row in rows:
-            row.disabled = False
-        await session.commit()
-
-        if await publish_roster(training_id, force=True):
-            return {'success': True, 'message': 'Список опубликован'}
-        return json_error(
-            'Не удалось опубликовать список. Проверьте CHANNEL_ID, права бота и логи.',
-            500,
-        )
-    except Exception as e:
-        logger.error(f"Error publishing roster: {e}")
-        return json_error(e, 500)
-
-
-@router.delete('/players/{user_id}')
-async def delete_player(
-    user_id: int,
-    force: bool = False,
-    session: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_login),
-):
-    """Удаляет игрока из базы вместе со всем, что на нём висит.
-
-    Внешних ключей на players.user_id нет, поэтому связанные строки надо убирать
-    руками — иначе останутся предпочтения, абонементы и регистрации, из-за которых
-    удалённый игрок продолжит появляться в резерве опубликованных списков.
-
-    Если игрок записан на будущую тренировку, без force удаление отклоняется:
-    он может стоять в уже опубликованном списке, и молча выдёргивать его оттуда
-    неправильно. После удаления затронутые списки обновляются.
-    """
-    try:
-        player = (await session.execute(
-            select(Player).where(Player.user_id == user_id)
-        )).scalars().first()
-        if not player:
-            return json_error('Игрок не найден', 404)
-
-        name = player.display_name or player.username or 'Без имени'
-
-        registrations = (await session.execute(
-            select(Registration).where(Registration.user_id == user_id)
-        )).scalars().all()
-
-        future_ids = set()
-        if registrations:
-            future_ids = set((await session.execute(
-                select(Training.id)
-                .where(Training.id.in_([r.training_id for r in registrations]))
-                .where(Training.date_time > datetime.now())
-            )).scalars().all())
-
-        if future_ids and not force:
-            return JSONResponse(status_code=409, content={
-                'success': False,
-                'requires_force': True,
-                'future_registrations': len(future_ids),
-                'error': (
-                    f'{name} записан на будущие тренировки ({len(future_ids)}). '
-                    f'Удаление снимет эти записи и обновит опубликованные списки.'
-                ),
-            })
-
-        for registration in registrations:
-            await session.delete(registration)
-
-        for model in (UserPreferences, TeamAssignment, SeasonPass, PassOffer, TrainingDecline):
-            rows = (await session.execute(
-                select(model).where(model.user_id == user_id)
-            )).scalars().all()
-            for row in rows:
-                await session.delete(row)
-
-        await session.delete(player)
-        await session.commit()
-
-        for training_id in future_ids:
-            schedule_roster_update(training_id)
-
-        logger.info(f"🗑️ Игрок {name} ({user_id}) удалён из базы")
-        return {
-            'success': True,
-            'message': f'{name} удалён из базы',
-            'removed_registrations': len(registrations),
-        }
-    except Exception as e:
-        logger.error(f"Error deleting player: {e}")
-        await session.rollback()
-        return json_error(e, 500)
-
-
-@router.get('/roster')
-async def roster_page(
-    request: Request,
-    session: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_login),
-):
-    """Экран «Состав»: постоянный список с цветом и амплуа.
-
-    Отдельная страница нужна потому, что до неё задать игроку цвет и амплуа можно было
-    только через его регистрацию на конкретную тренировку — а состав должен существовать
-    до первой публикации списка.
-    """
-    players = (await session.execute(
-        select(Player).order_by(Player.is_roster_member.desc(), Player.id)
-    )).scalars().all()
-
-    prefs_by_user = {}
-    pass_holders = set()
-    if players:
-        user_ids = [p.user_id for p in players]
-        prefs_by_user = {p.user_id: p for p in (await session.execute(
-            select(UserPreferences).where(UserPreferences.user_id.in_(user_ids))
-        )).scalars().all()}
-        pass_holders = set((await session.execute(
-            select(SeasonPass.user_id)
-            .where(SeasonPass.period_start == period_start_for(datetime.now()))
-            .where(SeasonPass.user_id.in_(user_ids))
-        )).scalars().all())
-
-    rows = []
-    for player in players:
-        prefs = prefs_by_user.get(player.user_id)
-        rows.append({
-            'user_id': player.user_id,
-            'username': player.username,
-            'name': (prefs.display_name if prefs and prefs.display_name else None)
-                    or player.display_name or player.username or 'Без имени',
-            'is_roster_member': player.is_roster_member,
-            'goalkeeper': prefs.goalkeeper if prefs else player.goalkeeper,
-            'jersey_type': prefs.preferred_jersey_type.value if prefs and prefs.preferred_jersey_type else '',
-            'position_type': prefs.preferred_position_type.value if prefs and prefs.preferred_position_type else '',
-            'total_registrations': player.total_registrations,
-            'has_pass': player.user_id in pass_holders,
-        })
-
-    # В составе — сначала, и в том же порядке, что в опубликованном списке.
-    rows.sort(key=lambda r: (
-        not r['is_roster_member'],
-        not r['goalkeeper'],
-        _jersey_rank(r['jersey_type'] or None),
-        _position_rank(r['position_type'] or None),
-        r['user_id'],
-    ))
-
-    return templates.TemplateResponse(
-        request=request,
-        name='roster.html',
-        context={
-            'players': rows,
-            'jerseys': [(item.value, JERSEY_LABELS[item]) for item in JERSEY_ORDER],
-            'positions': [(item.value, POSITION_LABELS[item]) for item in PositionType],
-            'roster_count': sum(1 for r in rows if r['is_roster_member']),
-            'pass_month': MONTHS_RU[datetime.now().month - 1],
-        },
-    )
-
-
-@router.post('/roster/{user_id}')
-async def update_roster_member(
-    request: Request,
-    user_id: int,
-    session: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_login),
-):
-    """Правит одну строку состава.
-
-    Пишет в две таблицы: флаг участия — в players, цвет и амплуа — в user_preferences,
-    туда же, куда их кладёт кнопка «Запомнить». Дублировать эти поля не нужно.
-    """
-    try:
-        data = await request.json()
-
-        player = (await session.execute(
-            select(Player).where(Player.user_id == user_id)
-        )).scalars().first()
-        if not player:
-            return json_error('Игрок не найден', 404)
-
-        jersey_type = data.get('jersey_type') or None
-        position_type = data.get('position_type') or None
-        if jersey_type is not None and jersey_type not in JERSEY_VALUES:
-            return json_error('Invalid jersey_type', 400)
-        if position_type is not None and position_type not in POSITION_VALUES:
-            return json_error('Invalid position_type', 400)
-
-        goalkeeper = bool(data.get('goalkeeper', False))
-        if 'is_roster_member' in data:
-            player.is_roster_member = bool(data['is_roster_member'])
-        player.goalkeeper = goalkeeper
-
-        prefs = (await session.execute(
-            select(UserPreferences).where(UserPreferences.user_id == user_id)
-        )).scalars().first()
-        if prefs is None:
-            prefs = UserPreferences(user_id=user_id)
-            session.add(prefs)
-
-        prefs.goalkeeper = goalkeeper
-        # Вратарю амплуа не назначается: он отдельная группа в списке.
-        prefs.preferred_jersey_type = JerseyType(jersey_type) if jersey_type else None
-        prefs.preferred_position_type = (
-            PositionType(position_type) if (position_type and not goalkeeper) else None
-        )
-        if data.get('name'):
-            prefs.display_name = str(data['name']).strip()
-
-        # Абонемент за текущий месяц можно выдать вручную: часть людей платит наличными
-        if 'has_pass' in data:
-            period = period_start_for(datetime.now())
-            existing_pass = (await session.execute(
-                select(SeasonPass)
-                .where(SeasonPass.user_id == user_id)
-                .where(SeasonPass.period_start == period)
-            )).scalars().first()
-            if data['has_pass'] and existing_pass is None:
-                session.add(SeasonPass(user_id=user_id, period_start=period,
-                                       created_by='admin'))
-            elif not data['has_pass'] and existing_pass is not None:
-                await session.delete(existing_pass)
-
-        await session.commit()
-        return {'success': True}
-    except Exception as e:
-        logger.error(f"Error updating roster member: {e}")
-        await session.rollback()
-        return json_error(e, 500)
-
-
 @router.get('/health')
 async def health_check():
     """Health check endpoint для Docker"""
@@ -1504,19 +1091,6 @@ async def health_check():
     try:
         async with session_scope() as session:
             await session.execute(text('SELECT 1'))
-
-        # Схема отстала от кода — считаем это нездоровьем, чтобы деплой упал сразу
-        # на health-check, а не через часы на первой записи нового значения enum.
-        from ..database import schema_stale_reason
-        if schema_stale_reason:
-            return JSONResponse(status_code=503, content={
-                'status': 'unhealthy',
-                'database': 'connected',
-                'error': f'Схема БД отстала от кода: {schema_stale_reason}. '
-                         f'Примените миграции: bash scripts/run-migrations.sh',
-                'timestamp': datetime.now().isoformat()
-            })
-
         return {
             'status': 'healthy',
             'database': 'connected',

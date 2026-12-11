@@ -1,23 +1,13 @@
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, Application
 from telegram.error import NetworkError, TimedOut, BadRequest, Forbidden, Conflict
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
-from sqlalchemy import delete, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
-from ..models import (
-    Training, Registration, UserPreferences, Player, TeamAssignment,
-    SeasonPass, PassOffer, TrainingDecline,
-)
+from ..models import PaymentReminderSchedule, Training, Registration, UserPreferences, Player, TeamAssignment
 from ..config import Config
 from ..database import session_scope
-from ..roster import (
-    MONTHS_RU, POSITION_LABELS, build_roster_view, render_roster_text,
-    has_season_pass, pass_window, period_start_for,
-)
-from ..settings import as_int, get_settings
-from .roster_message import schedule_roster_update
 from .weekly_posts import send_weekly_training_post
 
 # Настройка логирования
@@ -82,44 +72,15 @@ def get_standard_keyboard():
     """Создает стандартную клавиатуру с основными кнопками (без записи на тренировки)"""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Показать расписание", callback_data='schedule')],
-        [InlineKeyboardButton("Мои записи", callback_data='my_registrations')],
-        [InlineKeyboardButton("👥 Кто придёт?", callback_data='view_participants')]
+        [InlineKeyboardButton("Мои записи", callback_data='my_registrations')]
     ])
 
 def get_info_keyboard():
     """Создает клавиатуру только с информационными кнопками (без записи)"""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Показать расписание", callback_data='schedule')],
-        [InlineKeyboardButton("Мои записи", callback_data='my_registrations')],
-        [InlineKeyboardButton("👥 Кто придёт?", callback_data='view_participants')]
+        [InlineKeyboardButton("Мои записи", callback_data='my_registrations')]
     ])
-
-async def build_pass_button(session, user_id):
-    """Кнопка «Абонемент», если окно открыто и абонемента ещё нет.
-
-    Вне окна кнопка просто не рисуется — устаревать нечему. Само нажатие всё равно
-    перепроверяется на сервере: кнопка могла остаться в старом сообщении.
-    """
-    try:
-        settings = await get_settings(session)
-        window = await pass_window(
-            session, open_days_before=as_int(settings, 'pass.open_days_before')
-        )
-        if window is None:
-            return None
-        period, _first = window
-        if await has_season_pass(session, user_id, period):
-            return None
-        month = MONTHS_RU[period.month - 1]
-        return InlineKeyboardButton(
-            f"🎫 Абонемент на {month}",
-            callback_data=f"buy_pass_{period.year:04d}-{period.month:02d}",
-        )
-    except Exception as exc:
-        # Кнопка — не повод ронять экран
-        logger.error(f"Не удалось построить кнопку абонемента: {exc}")
-        return None
-
 
 async def update_temporary_user_id(session, real_user_id, username):
     """
@@ -166,36 +127,6 @@ async def update_temporary_user_id(session, real_user_id, username):
                     # Если есть, удаляем временные предпочтения
                     await session.delete(temp_prefs)
 
-            # Распределение по командам раньше здесь не переносилось: строки оставались
-            # на отрицательном user_id, и только что слитый игрок показывался как
-            # «Команда не назначена».
-            team_assignments = (await session.execute(
-                select(TeamAssignment).filter_by(user_id=temp_player.user_id)
-            )).scalars().all()
-            existing_assignments = set((await session.execute(
-                select(TeamAssignment.training_id).filter_by(user_id=real_user_id)
-            )).scalars().all())
-            for assignment in team_assignments:
-                if assignment.training_id in existing_assignments:
-                    await session.delete(assignment)
-                else:
-                    assignment.user_id = real_user_id
-
-            # Абонементы и отметки о разосланных предложениях — иначе купленный
-            # абонемент терялся бы при первом же /start.
-            for model in (SeasonPass, PassOffer):
-                rows = (await session.execute(
-                    select(model).filter_by(user_id=temp_player.user_id)
-                )).scalars().all()
-                existing_periods = set((await session.execute(
-                    select(model.period_start).filter_by(user_id=real_user_id)
-                )).scalars().all())
-                for row in rows:
-                    if row.period_start in existing_periods:
-                        await session.delete(row)
-                    else:
-                        row.user_id = real_user_id
-
             # Проверяем, нет ли уже игрока с реальным user_id
             real_player = (await session.execute(
                 select(Player).filter_by(user_id=real_user_id)
@@ -209,10 +140,6 @@ async def update_temporary_user_id(session, real_user_id, username):
                 real_player.total_registrations += temp_player.total_registrations
                 if temp_player.first_registration < real_player.first_registration:
                     real_player.first_registration = temp_player.first_registration
-                # Членство в составе не должно теряться при слиянии
-                real_player.is_roster_member = (
-                    real_player.is_roster_member or temp_player.is_roster_member
-                )
                 await session.delete(temp_player)
 
             await session.commit()
@@ -268,19 +195,6 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )).scalars().first()
 
         if existing_reg:
-            await session.execute(delete(TrainingDecline).where(
-                TrainingDecline.training_id == training.id, TrainingDecline.user_id == user_id,
-            ))
-            # Игрока мог внести администратор — тогда строка есть, но подтверждения
-            # не было. Нажатие «Записаться» как раз и является подтверждением.
-            if not existing_reg.self_registered:
-                existing_reg.self_registered = True
-                await session.commit()
-                schedule_roster_update(training.id)
-                await query.answer("Запись подтверждена!")
-                return
-            await session.commit()
-            schedule_roster_update(training.id)
             await query.answer("Вы уже записаны на эту тренировку")
             return
 
@@ -305,11 +219,6 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
         display_name = user_prefs.display_name if user_prefs and user_prefs.display_name else None
         username = update.effective_user.username or "Без имени"
 
-        # Абонемент покрывает все тренировки месяца, поэтому оплата отмечается сразу
-        covered_by_pass = await has_season_pass(
-            session, user_id, period_start_for(training.date_time)
-        )
-
         registration = Registration(
             training_id=training.id,
             user_id=user_id,
@@ -317,16 +226,11 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
             display_name=display_name,
             registered_at=datetime.now(),
             jersey_type=user_prefs.preferred_jersey_type if user_prefs else None,
-            goalkeeper=user_prefs.goalkeeper if user_prefs else False,
-            paid=covered_by_pass,
-            self_registered=True,
+            goalkeeper=user_prefs.goalkeeper if user_prefs else False
         )
 
         try:
             session.add(registration)
-            await session.execute(delete(TrainingDecline).where(
-                TrainingDecline.training_id == training.id, TrainingDecline.user_id == user_id,
-            ))
 
             # Обновляем или создаем запись в таблице players
             existing_player = (await session.execute(
@@ -353,7 +257,6 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 session.add(new_player)
 
             await session.commit()
-            schedule_roster_update(training.id)
             await query.answer("Вы успешно записались на тренировку!")
 
             # Отправляем сообщение с подтверждением и деталями
@@ -488,7 +391,11 @@ async def show_my_registrations(update: Update, context: ContextTypes.DEFAULT_TY
 
                 # Добавляем информацию об амплуа для полевых игроков
                 if not reg.goalkeeper and reg.position_type:
-                    message += f" - {POSITION_LABELS.get(reg.position_type, '—')}"
+                    if reg.position_type.value == 'forward':
+                        position_info = " - Нап"
+                    else:
+                        position_info = " - Зщ"
+                    message += f"{position_info}"
 
                 message += "\n"
             else:
@@ -516,10 +423,6 @@ async def show_my_registrations(update: Update, context: ContextTypes.DEFAULT_TY
         # Кнопка отмены записи (показываем только если есть предстоящие тренировки)
         if upcoming_registrations:
             keyboard.append([InlineKeyboardButton("❌ Отменить запись", callback_data='cancel_registration')])
-
-        pass_button = await build_pass_button(session, user_id)
-        if pass_button:
-            keyboard.append([pass_button])
 
     # Добавляем кнопку просмотра участников и возврата в главное меню
     keyboard.append([InlineKeyboardButton("👥 Посмотреть участников", callback_data='view_participants')])
@@ -553,76 +456,139 @@ async def mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # Отмечаем как оплаченную
         registration.paid = True
-        training_id = registration.training_id
         await session.commit()
-        schedule_roster_update(training_id)
 
         await query.answer("✅ Оплата отмечена!")
 
     # Сессия закрыта: show_my_registrations открывает свою собственную
     await show_my_registrations(update, context)
 
-def get_attendance_keyboard(training_id):
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Записаться", callback_data=f'register_{training_id}'),
-         InlineKeyboardButton("➖ Не буду", callback_data=f'decline_{training_id}')],
-        [InlineKeyboardButton("🔙 Вернуться в меню", callback_data='start')],
-    ])
-
-
 async def view_training_participants(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+
     async with session_scope() as session:
+        # Получаем все предстоящие тренировки
         trainings = (await session.execute(
-            select(Training).where(Training.date_time > datetime.now()).order_by(Training.date_time)
+            select(Training)
+            .options(selectinload(Training.registrations))
+            .where(Training.date_time > datetime.now())
+            .order_by(Training.date_time)
         )).scalars().all()
+
         if not trainings:
-            await query.message.reply_text("Нет предстоящих тренировок", reply_markup=get_standard_keyboard())
+            await query.answer("Нет предстоящих тренировок")
+            message = "Нет предстоящих тренировок"
+            reply_markup = get_standard_keyboard()
+            await query.message.reply_text(message, reply_markup=reply_markup)
             return
-        settings = await get_settings(session)
+
+        # Формируем сообщение со списком участников для каждой тренировки
+        message = "👥 *Участники тренировок:*\n\n"
+
         for training in trainings:
-            view = await build_roster_view(session, training, settings)
-            await query.message.reply_text(
-                render_roster_text(view), reply_markup=get_attendance_keyboard(training.id),
-            )
+            message += f"📅 *{training.date_time.strftime('%d.%m.%Y %H:%M')}*\n"
+            message += f"👥 Участников: {len(training.registrations)}/{training.max_participants}\n\n"
 
+            if not training.registrations:
+                message += "Пока никто не записался\n\n"
+                continue
 
-async def remember_decline(session, training_id, user_id, display_name=None):
-    decline = await session.get(TrainingDecline, (training_id, user_id))
-    if decline is None:
-        session.add(TrainingDecline(training_id=training_id, user_id=user_id, display_name=display_name))
-    elif display_name:
-        decline.display_name = display_name
+            # Сортируем участников: сначала вратари, потом игроки по майкам
+            goalkeepers = []
+            light_players = []
+            dark_players = []
+            blue_players = []
+            yellow_players = []
+            unassigned = []
 
+            jersey_emojis = {
+                'light': '⚪',
+                'dark': '⚫',
+                'blue': '🔵',
+                'yellow': '🟡'
+            }
 
-@handle_telegram_errors
-async def decline_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    user = update.effective_user
-    training_id = int(query.data.split('_')[1])
-    async with session_scope() as session:
-        training = (await session.execute(
-            select(Training).where(Training.id == training_id).where(Training.date_time > datetime.now())
-        )).scalars().first()
-        if training is None:
-            await query.answer("Тренировка не найдена или уже прошла")
-            return
-        if user.username:
-            await update_temporary_user_id(session, user.id, user.username)
-        registration = (await session.execute(
-            select(Registration).filter_by(training_id=training_id, user_id=user.id)
-        )).scalars().first()
-        await remember_decline(session, training_id, user.id,
-                               (registration.display_name if registration else None) or user.full_name)
-        if registration:
-            await session.delete(registration)
-        await session.commit()
-        schedule_roster_update(training_id)
-        view = await build_roster_view(session, training, await get_settings(session))
-    await query.answer("Отмечено: вы не придёте")
-    await query.message.reply_text(render_roster_text(view), reply_markup=get_attendance_keyboard(training_id))
+            for reg in training.registrations:
+                display_name = reg.display_name or reg.username or 'Без имени'
 
+                # Получаем статус team_assigned из таблицы TeamAssignment
+                team_assignment = (await session.execute(
+                    select(TeamAssignment).filter_by(training_id=training.id, user_id=reg.user_id)
+                )).scalars().first()
+                team_assigned = team_assignment.team_assigned if team_assignment else False
+
+                if reg.goalkeeper:
+                    goalkeepers.append((display_name, reg.jersey_type, reg.paid))
+                elif team_assigned and reg.jersey_type and reg.position_type:
+                    # Добавляем информацию об амплуа для полевых игроков
+                    position_info = ""
+                    if reg.position_type:
+                        if reg.position_type.value == 'forward':
+                            position_info = " - Нап"
+                        else:
+                            position_info = " - Зщ"
+
+                    if reg.jersey_type.value == 'light':
+                        light_players.append((display_name, reg.paid, position_info))
+                    elif reg.jersey_type.value == 'dark':
+                        dark_players.append((display_name, reg.paid, position_info))
+                    elif reg.jersey_type.value == 'blue':
+                        blue_players.append((display_name, reg.paid, position_info))
+                    elif reg.jersey_type.value == 'yellow':
+                        yellow_players.append((display_name, reg.paid, position_info))
+                else:
+                    unassigned.append((display_name, reg.paid))
+
+            # Выводим вратарей
+            if goalkeepers:
+                message += "🥅 *Вратари:*\n"
+                for name, jersey_type, paid in goalkeepers:
+                    jersey_emoji = jersey_emojis.get(jersey_type.value, '👕') if jersey_type else '👕'
+                    message += f"• {escape_markdown(name)} {jersey_emoji}\n"
+                message += "\n"
+
+            # Выводим игроков по цветам маек
+            if light_players:
+                message += "⚪ *Белые:*\n"
+                for name, paid, position_info in light_players:
+                    message += f"• {escape_markdown(name)}{position_info}\n"
+                message += "\n"
+
+            if dark_players:
+                message += "⚫ *Черные:*\n"
+                for name, paid, position_info in dark_players:
+                    message += f"• {escape_markdown(name)}{position_info}\n"
+                message += "\n"
+
+            if blue_players:
+                message += "🔵 *Синие:*\n"
+                for name, paid, position_info in blue_players:
+                    message += f"• {escape_markdown(name)}{position_info}\n"
+                message += "\n"
+
+            if yellow_players:
+                message += "🟡 *Желтые:*\n"
+                for name, paid, position_info in yellow_players:
+                    message += f"• {escape_markdown(name)}{position_info}\n"
+                message += "\n"
+
+            # Выводим нераспределенных участников
+            if unassigned:
+                message += "❓ *Нераспределенные:*\n"
+                for name, paid in unassigned:
+                    message += f"• {escape_markdown(name)}\n"
+                message += "\n"
+
+            message += "━━━━━━━━━━━━━━━\n\n"
+
+    # Создаем клавиатуру с кнопкой возврата
+    keyboard = [
+        [InlineKeyboardButton("🔙 Вернуться в меню", callback_data='start')]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    await query.answer()
+    await query.message.reply_text(message, reply_markup=reply_markup, parse_mode='Markdown')
 
 async def cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -648,12 +614,8 @@ async def cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE
                     session.add(user_prefs)
                 user_prefs.display_name = registration.display_name
 
-            cancelled_training_id = registration.training_id
-            await remember_decline(session, cancelled_training_id, user_id,
-                                   registration.display_name or registration.username)
             await session.delete(registration)
             await session.commit()
-            schedule_roster_update(cancelled_training_id)
             await query.answer("Запись отменена")
             message = "Ваша запись успешно отменена"
             reply_markup = get_standard_keyboard()
@@ -662,16 +624,75 @@ async def cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE
             await query.answer("Запись не найдена")
 
 async def view_participants(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Полный состав ближайшего события с ответами игроков."""
+    """Команда для просмотра участников ближайшей тренировки"""
     async with session_scope() as session:
+        # Получаем ближайшую тренировку
         training = (await session.execute(
-            select(Training).where(Training.date_time > datetime.now()).order_by(Training.date_time)
+            select(Training)
+            .where(Training.date_time > datetime.now())
+            .order_by(Training.date_time)
         )).scalars().first()
-        if training is None:
-            await update.message.reply_text("Нет запланированных тренировок.", reply_markup=get_standard_keyboard())
+
+        if not training:
+            message = "Нет запланированных тренировок."
+            reply_markup = get_standard_keyboard()
+            await update.message.reply_text(message, reply_markup=reply_markup)
             return
-        view = await build_roster_view(session, training, await get_settings(session))
-    await update.message.reply_text(render_roster_text(view), reply_markup=get_attendance_keyboard(training.id))
+
+        # Получаем список участников
+        registrations = (await session.execute(
+            select(Registration).filter_by(training_id=training.id)
+        )).scalars().all()
+
+        # Формируем сообщение
+        message = f"📅 Тренировка {training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
+        message += f"👥 Участники ({len(registrations)}/{training.max_participants}):\n\n"
+
+        if registrations:
+            for i, reg in enumerate(registrations, 1):
+                # Используем display_name если есть, иначе username
+                display_name = reg.display_name or reg.username or "Без имени"
+
+                # Получаем статус team_assigned из таблицы TeamAssignment
+                team_assignment = (await session.execute(
+                    select(TeamAssignment).filter_by(training_id=training.id, user_id=reg.user_id)
+                )).scalars().first()
+                team_assigned = team_assignment.team_assigned if team_assignment else False
+
+                # Если команда назначена, показываем полную информацию
+                if team_assigned:
+                    # Добавляем информацию о выбранной футболке
+                    jersey_emojis = {
+                        'light': '⚪',
+                        'dark': '⚫',
+                        'blue': '🔵',
+                        'yellow': '🟡'
+                    }
+                    if reg.jersey_type:
+                        jersey_info = jersey_emojis.get(reg.jersey_type.value, '👕')
+                        message += f"{i}. {display_name} {jersey_info}"
+                    else:
+                        message += f"{i}. {display_name}"
+
+                    # Добавляем информацию об амплуа для полевых игроков
+                    if not reg.goalkeeper and reg.position_type:
+                        if reg.position_type.value == 'forward':
+                            position_info = " - Нап"
+                        else:
+                            position_info = " - Зщ"
+                        message += f"{position_info}"
+
+                    message += "\n"
+                else:
+                    # Если команда не назначена, показываем только фамилию
+                    # Извлекаем фамилию из полного имени (последнее слово)
+                    surname = display_name.split()[-1] if display_name else "Без имени"
+                    message += f"{i}. {surname}\n"
+        else:
+            message += "Пока никто не записался"
+
+    reply_markup = get_info_keyboard()
+    await update.message.reply_text(message, reply_markup=reply_markup)
 
 async def show_commands(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Показывает список доступных команд"""
@@ -741,7 +762,6 @@ async def start_bot():
     application.add_handler(CommandHandler("participants", view_participants))
     application.add_handler(CommandHandler("test_weekly_post", test_weekly_post))
     application.add_handler(CallbackQueryHandler(register_training, pattern=r"^register_\d+$"))
-    application.add_handler(CallbackQueryHandler(decline_training, pattern=r"^decline_\d+$"))
     application.add_handler(CallbackQueryHandler(show_schedule, pattern="^schedule$"))
     application.add_handler(CallbackQueryHandler(show_my_registrations, pattern="^my_registrations$"))
     application.add_handler(CallbackQueryHandler(cancel_registration, pattern=r"^cancel_\d+$"))
@@ -749,7 +769,6 @@ async def start_bot():
     application.add_handler(CallbackQueryHandler(handle_mark_payment, pattern="^mark_payment$"))
     application.add_handler(CallbackQueryHandler(handle_cancel_registration, pattern="^cancel_registration$"))
     application.add_handler(CallbackQueryHandler(view_training_participants, pattern="^view_participants$"))
-    application.add_handler(CallbackQueryHandler(handle_buy_pass, pattern=r"^buy_pass_\d{4}-\d{2}$"))
     application.add_handler(CallbackQueryHandler(return_to_start, pattern="^start$"))
 
     # Настройки для polling с обработкой ошибок
@@ -816,9 +835,7 @@ async def handle_mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE
         # Отмечаем самую раннюю по дате неоплаченную тренировку
         earliest_registration = unpaid_registrations[0]
         earliest_registration.paid = True
-        paid_training_id = earliest_registration.training_id
         await session.commit()
-        schedule_roster_update(paid_training_id)
 
         training_date = earliest_registration.training.date_time.strftime('%d.%m.%Y %H:%M')
         await query.answer(f"✅ Оплата за {training_date} отмечена!")
@@ -849,12 +866,8 @@ async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAU
         # Если только одна запись, отменяем её сразу
         if len(active_registrations) == 1:
             registration = active_registrations[0]
-            cancelled_training_id = registration.training_id
-            await remember_decline(session, cancelled_training_id, user_id,
-                                   registration.display_name or registration.username)
             await session.delete(registration)
             await session.commit()
-            schedule_roster_update(cancelled_training_id)
             await query.answer("✅ Запись отменена!")
             single_cancelled = True
         else:
@@ -881,299 +894,100 @@ async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAU
     await query.answer()
     await query.message.reply_text(message, reply_markup=reply_markup)
 
-async def handle_buy_pass(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Покупка абонемента на месяц.
-
-    Абонемент покрывает все тренировки календарного месяца, поэтому ✅ у его владельца
-    проставляется автоматически — и на уже существующих записях, и на будущих.
-    """
-    query = update.callback_query
-    user_id = update.effective_user.id
-
-    try:
-        period = datetime.strptime(query.data.replace('buy_pass_', ''), '%Y-%m').date()
-    except ValueError:
-        await query.answer("Некорректная кнопка")
-        return
-
-    async with session_scope() as session:
-        settings = await get_settings(session)
-        window = await pass_window(
-            session, open_days_before=as_int(settings, 'pass.open_days_before')
-        )
-        # Проверяем окно на сервере: кнопка могла остаться в старом сообщении в чате.
-        if window is None or window[0] != period:
-            await query.answer("Покупка абонемента сейчас недоступна")
-            return
-
-        if await has_season_pass(session, user_id, period):
-            await query.answer("Абонемент уже оформлен")
-            return
-
-        session.add(SeasonPass(user_id=user_id, period_start=period, created_by='bot'))
-        try:
-            await session.commit()
-        except IntegrityError:
-            # Дважды нажали подряд — второй раз натыкаемся на уникальный индекс
-            await session.rollback()
-            await query.answer("Абонемент уже оформлен")
-            return
-
-        # Задним числом закрываем оплату по уже существующим записям месяца
-        month_start = datetime(period.year, period.month, 1)
-        month_end = (datetime(period.year + 1, 1, 1) if period.month == 12
-                     else datetime(period.year, period.month + 1, 1))
-        registrations = (await session.execute(
-            select(Registration)
-            .join(Training)
-            .options(selectinload(Registration.training))
-            .where(Registration.user_id == user_id)
-            .where(Training.date_time >= month_start)
-            .where(Training.date_time < month_end)
-        )).scalars().all()
-        affected = []
-        for registration in registrations:
-            if not registration.paid:
-                registration.paid = True
-            affected.append(registration.training_id)
-        await session.commit()
-
-    for training_id in set(affected):
-        schedule_roster_update(training_id)
-
-    await query.answer("✅ Абонемент оформлен!")
-    await query.message.reply_text(
-        f"🎫 Абонемент на {MONTHS_RU[period.month - 1]} оформлен.\n"
-        f"Оплата тренировок этого месяца отмечается автоматически.",
-        reply_markup=get_standard_keyboard(),
-    )
+TRAINING_DURATION = timedelta(minutes=90)
+REMINDER_INTERVAL = timedelta(hours=1)
+BEFORE_TRAINING = (timedelta(hours=3), timedelta(minutes=90), timedelta(minutes=30))
 
 
-async def check_season_pass_offers(bot):
-    """Рассылает предложение купить абонемент, когда открывается окно.
+def payment_reminder_due(start, registered_at, last_sent, now):
+    """Допускаем небольшую задержку опроса или повтор после сетевой ошибки."""
+    if now < start:
+        for offset in BEFORE_TRAINING:
+            due = start - offset
+            if due <= now < due + timedelta(minutes=5):
+                return registered_at <= due and (last_sent is None or last_sent < due)
+        return False
 
-    Устроено так же, как check_payment_reminders: та же фоновая задача, та же защита
-    от повторной отправки через отдельную таблицу-отметку.
-    """
-    try:
-        async with session_scope() as session:
-            settings = await get_settings(session)
-            window = await pass_window(
-                session, open_days_before=as_int(settings, 'pass.open_days_before')
-            )
-            if window is None:
-                return 0
-            period, first_training = window
-
-            # Только состав и только реальные телеграм-аккаунты: у заведённых вручную
-            # user_id отрицательный, и отправка им всё равно не пройдёт.
-            players = (await session.execute(
-                select(Player)
-                .where(Player.is_roster_member.is_(True))
-                .where(Player.user_id > 0)
-            )).scalars().all()
-            if not players:
-                return 0
-
-            user_ids = [p.user_id for p in players]
-            already_paid = set((await session.execute(
-                select(SeasonPass.user_id)
-                .where(SeasonPass.period_start == period)
-                .where(SeasonPass.user_id.in_(user_ids))
-            )).scalars().all())
-            already_offered = set((await session.execute(
-                select(PassOffer.user_id)
-                .where(PassOffer.period_start == period)
-                .where(PassOffer.user_id.in_(user_ids))
-            )).scalars().all())
-
-            targets = [
-                p for p in players
-                if p.user_id not in already_paid and p.user_id not in already_offered
-            ]
-
-            sent = 0
-            month = MONTHS_RU[period.month - 1]
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
-                f"🎫 Оформить абонемент на {month}",
-                callback_data=f"buy_pass_{period.year:04d}-{period.month:02d}",
-            )]])
-
-            for player in targets:
-                # Отметку ставим ДО отправки: при сбое лучше не отправить, чем слать
-                # одно и то же каждые полчаса.
-                session.add(PassOffer(user_id=player.user_id, period_start=period))
-                await session.commit()
-                try:
-                    await bot.send_message(
-                        chat_id=player.user_id,
-                        text=(
-                            f"🎫 Открыт приём на абонемент — {month}\n\n"
-                            f"Первая тренировка месяца: "
-                            f"{first_training.strftime('%d.%m.%Y %H:%M')}\n"
-                            f"Абонемент покрывает все тренировки месяца, "
-                            f"оплата будет отмечаться автоматически."
-                        ),
-                        reply_markup=keyboard,
-                    )
-                    sent += 1
-                except Forbidden:
-                    logger.info(f"Игрок {player.user_id} заблокировал бота, предложение пропущено")
-                except BadRequest as exc:
-                    logger.info(f"Не удалось предложить абонемент {player.user_id}: {exc}")
-                except (NetworkError, TimedOut) as exc:
-                    logger.warning(f"Сеть недоступна при отправке предложения: {exc}")
-
-            if sent:
-                logger.info(f"🎫 Предложений абонемента отправлено: {sent}")
-            return sent
-    except Exception as exc:
-        logger.error(f"❌ Ошибка при рассылке предложений абонемента: {exc}")
-        return 0
+    end = start + TRAINING_DURATION
+    return now >= max(end, last_sent or end) + REMINDER_INTERVAL
 
 
-# Функции для напоминаний об оплате
 async def send_payment_reminder(session, registration: Registration, training: Training, bot):
-    """Отправляет напоминание об оплате участнику"""
-    display_name = registration.display_name or registration.username or 'Участник'
+    name = registration.display_name or registration.username or 'Участник'
+    date = training.date_time.strftime('%d.%m.%Y в %H:%M')
+    status = 'Начало тренировки' if datetime.now() < training.date_time else 'Прошедшая тренировка'
+    message = (
+        f"💳 *Напоминание об оплате*\n\n"
+        f"Привет, {escape_markdown(name)}!\n\n"
+        f"📅 {status}: {date}\n"
+        "Оплата пока не отмечена. После оплаты нажмите кнопку ниже."
+    )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton('✅ Оплатил тренировку', callback_data=f'pay_{registration.id}')],
+        [InlineKeyboardButton('📋 Мои записи', callback_data='my_registrations')],
+    ])
+    sent = False
     try:
-        # Пропускаем вратарей - им не нужны напоминания об оплате
-        if registration.goalkeeper:
-            logger.info(f"Пропускаем напоминание для вратаря {registration.user_id}")
-            return False
-
-        # Формируем сообщение
-        training_date = training.date_time.strftime('%d.%m.%Y в %H:%M')
-
-        message = f"💳 *Напоминание об оплате*\n\n"
-        message += f"Привет, {escape_markdown(display_name)}!\n\n"
-        message += f"📅 Тренировка: {training_date}\n"
-        message += f"⏰ Прошло уже 1.5 часа с начала тренировки\n"
-        message += f"💰 Пожалуйста, подтвердите оплату тренировки\n\n"
-        message += f"Нажмите кнопку ниже, чтобы отметить оплату:"
-
-        # Создаем клавиатуру с кнопкой оплаты
-        keyboard = {
-            'inline_keyboard': [
-                [{'text': '✅ Оплатил тренировку', 'callback_data': f'pay_{registration.id}'}],
-                [{'text': '📋 Мои записи', 'callback_data': 'my_registrations'}]
-            ]
-        }
-
-        # Отправляем сообщение
         await bot.send_message(
             chat_id=registration.user_id,
             text=message,
             parse_mode='Markdown',
-            reply_markup=InlineKeyboardMarkup(keyboard['inline_keyboard'])
+            reply_markup=keyboard,
         )
+        sent = True
+    except (Forbidden, BadRequest) as error:
+        # Не повторяем запрос к недоступному чату на каждом опросе.
+        logger.warning("Напоминание для записи %s отклонено: %s", registration.id, error)
+    except NetworkError:
+        logger.warning("Ошибка сети при отправке напоминания для записи %s", registration.id)
+        return False
 
-        # Обновляем время последнего напоминания
-        registration.last_payment_reminder = datetime.now()
-        await session.commit()
+    registration.last_payment_reminder = datetime.now()
+    await session.commit()
+    return sent
 
-        logger.info(f"✅ Напоминание об оплате отправлено участнику {display_name} (ID: {registration.user_id})")
-        return True
-
-    except Forbidden as e:
-        logger.warning(f"⚠️ Пользователь {registration.user_id} ({display_name}) заблокировал бота. Напоминания не будут отправляться.")
-        # Обновляем время, чтобы не пытаться отправить снова в ближайшее время
-        registration.last_payment_reminder = datetime.now()
-        await session.commit()
-        return False
-    except BadRequest as e:
-        error_msg = str(e)
-        if "chat not found" in error_msg.lower():
-            logger.warning(f"⚠️ Чат с пользователем {registration.user_id} ({display_name}) не найден. Возможно, пользователь никогда не запускал бота.")
-            # Обновляем время, чтобы не пытаться отправить снова в ближайшее время
-            registration.last_payment_reminder = datetime.now()
-            await session.commit()
-        else:
-            logger.error(f"❌ Некорректный запрос при отправке напоминания участнику {registration.user_id}: {e}")
-        return False
-    except (NetworkError, TimedOut) as e:
-        logger.error(f"❌ Сетевая ошибка при отправке напоминания участнику {registration.user_id}: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"❌ Неожиданная ошибка отправки напоминания участнику {registration.user_id}: {e}")
-        return False
 
 async def check_payment_reminders(bot):
-    """Проверяет и отправляет напоминания об оплате"""
-    try:
-        from datetime import timedelta
+    now = datetime.now()
+    starts_at = select(PaymentReminderSchedule.starts_at).where(
+        PaymentReminderSchedule.id == 1
+    ).scalar_subquery()
+    unpaid = (
+        Registration.paid.is_(False),
+        Registration.goalkeeper.is_(False),
+        Registration.user_id > 0,  # Отрицательные ID временные, до привязки Telegram.
+        Training.date_time >= starts_at,
+        Training.date_time <= now + BEFORE_TRAINING[0],
+    )
+    async with session_scope() as session:
+        candidates = await session.execute(
+            select(Registration.id, Training.date_time, Registration.registered_at,
+                   Registration.last_payment_reminder)
+            .join(Training).where(*unpaid)
+            .order_by(Training.date_time.desc())
+        )
+        due_ids = [
+            reg_id for reg_id, start, registered, last in candidates
+            if payment_reminder_due(start, registered, last, now)
+        ]
 
-        current_time = datetime.now()
-        # Ищем тренировки, которые начались более 1.5 часа назад
-        reminder_time = current_time - timedelta(hours=1, minutes=30)
-
-        async with session_scope() as session:
-            # Находим тренировки, которые начались более 1.5 часа назад
-            trainings_to_check = (await session.execute(
-                select(Training).where(Training.date_time <= reminder_time)
-            )).scalars().all()
-
-            logger.info(f"🔍 Проверка напоминаний об оплате. Найдено тренировок: {len(trainings_to_check)}")
-
-            # Логируем найденные тренировки
-            for training in trainings_to_check:
-                time_since_start = current_time - training.date_time
-                logger.debug(f"   📅 Тренировка {training.id}: {training.date_time.strftime('%d.%m.%Y %H:%M')} (прошло: {time_since_start})")
-
-            total_reminders_sent = 0
-
-            for training in trainings_to_check:
-                # Находим неоплативших участников (исключая вратарей)
-                unpaid_registrations = (await session.execute(
-                    select(Registration)
-                    .where(Registration.training_id == training.id)
-                    .where(Registration.paid.is_(False))
-                    .where(Registration.goalkeeper.is_(False))
-                )).scalars().all()
-
-                # Владельцы абонемента уже оплатили месяц: без этого фильтра бот
-                # напоминал бы им об оплате каждый час.
-                if unpaid_registrations:
-                    pass_holders = set((await session.execute(
-                        select(SeasonPass.user_id)
-                        .where(SeasonPass.period_start == period_start_for(training.date_time))
-                        .where(SeasonPass.user_id.in_(
-                            [r.user_id for r in unpaid_registrations]
-                        ))
-                    )).scalars().all())
-                    if pass_holders:
-                        unpaid_registrations = [
-                            r for r in unpaid_registrations if r.user_id not in pass_holders
-                        ]
-
-                logger.debug(f"   👥 Неоплативших участников на тренировке {training.id}: {len(unpaid_registrations)}")
-
-                for registration in unpaid_registrations:
-                    # Проверяем, нужно ли отправлять напоминание
-                    should_send_reminder = False
-
-                    if registration.last_payment_reminder is None:
-                        # Первое напоминание
-                        should_send_reminder = True
-                        logger.info(f"      💳 Первое напоминание для участника {registration.user_id}")
-                    else:
-                        # Проверяем, прошёл ли час с последнего напоминания
-                        time_since_last_reminder = current_time - registration.last_payment_reminder
-                        if time_since_last_reminder >= timedelta(hours=1):
-                            should_send_reminder = True
-                            logger.info(f"      ⏰ Повторное напоминание для участника {registration.user_id} (прошло: {time_since_last_reminder})")
-                        else:
-                            logger.debug(f"      ⏳ Слишком рано для повторного напоминания участнику {registration.user_id} (прошло: {time_since_last_reminder})")
-
-                    if should_send_reminder:
-                        success = await send_payment_reminder(session, registration, training, bot)
-                        if success:
-                            total_reminders_sent += 1
-
-            logger.info(f"📊 Итоги отправки напоминаний об оплате:")
-            logger.info(f"✅ Отправлено напоминаний: {total_reminders_sent}")
-
-            return total_reminders_sent
-
-    except Exception as e:
-        logger.error(f"❌ Ошибка при проверке напоминаний об оплате: {e}")
+    sent = 0
+    for reg_id in due_ids:
+        try:
+            # Перепроверяем оплату и блокируем только одну запись на время отправки.
+            async with session_scope() as session:
+                row = (await session.execute(
+                    select(Registration, Training).join(Training)
+                    .where(Registration.id == reg_id, *unpaid)
+                    .with_for_update(of=Registration, skip_locked=True)
+                )).first()
+                if row is None:
+                    continue
+                registration, training = row
+                if payment_reminder_due(training.date_time, registration.registered_at,
+                                        registration.last_payment_reminder, datetime.now()):
+                    if await send_payment_reminder(session, registration, training, bot):
+                        sent += 1
+        except Exception:
+            logger.exception("Ошибка отправки напоминания для записи %s", reg_id)
+    return sent

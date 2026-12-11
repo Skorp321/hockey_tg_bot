@@ -1,29 +1,31 @@
 {% extends "base.html" %}
 
+{% from 'pickers.html' import fields, calendar %}
 {% block content %}
-<div class="page-heading">
-    <div><div class="eyebrow">Команда на льду</div><h2>Расписание тренировок</h2><p class="page-description">Планируйте события, собирайте состав и следите за оплатой.</p></div>
-    <div class="heading-actions">
-        <button type="button" class="btn btn-secondary" onclick="sendWeeklyPost()">Отправить еженедельный пост</button>
-        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addTrainingModal">＋ Добавить событие</button>
-    </div>
-</div>
-<div class="summary-grid">
-    <div class="summary-card"><div><span class="summary-label">Предстоящие события</span><strong class="summary-value">{{ upcoming_trainings|length }}</strong></div><span class="summary-icon" aria-hidden="true">↗</span></div>
-    <div class="summary-card"><div><span class="summary-label">Записи на события</span><strong class="summary-value">{% set totals = namespace(count=0) %}{% for training in upcoming_trainings %}{% set totals.count = totals.count + training.registrations|length %}{% endfor %}{{ totals.count }}</strong></div><span class="summary-icon" aria-hidden="true">♧</span></div>
-    <div class="summary-card"><div><span class="summary-label">Завершённые события</span><strong class="summary-value">{{ past_trainings|length }}</strong></div><span class="summary-icon" aria-hidden="true">✓</span></div>
-</div>
+<section class="hero"><div class="rink" aria-hidden="true"><div class="puck"></div></div>
+<h1>Расписание тренировок</h1>
 
-<!-- Вкладки -->
+<div class="actions">
+    <button type="button" class="btn post" onclick="sendWeeklyPost()">
+        <i class="icon send"></i>Еженедельный пост
+    </button>
+    <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addTrainingModal">
+        <i class="icon plus"></i>Добавить тренировку
+    </button>
+</div>
+</section>
+
+<div class="agenda">
+<section class="panel list-panel">
 <ul class="nav nav-tabs" id="trainingTabs" role="tablist">
     <li class="nav-item" role="presentation">
         <button class="nav-link active" id="upcoming-tab" data-bs-toggle="tab" data-bs-target="#upcoming" type="button" role="tab" aria-controls="upcoming" aria-selected="true">
-            Предстоящие
+            Предстоящие <span>{{ upcoming_trainings|length }}</span>
         </button>
     </li>
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="past-tab" data-bs-toggle="tab" data-bs-target="#past" type="button" role="tab" aria-controls="past" aria-selected="false">
-            Архив
+            Прошедшие <span>{{ past_trainings|length }}</span>
         </button>
     </li>
 </ul>
@@ -32,26 +34,25 @@
 <div class="tab-content" id="trainingTabsContent">
     <!-- Вкладка будущих тренировок -->
     <div class="tab-pane fade show active" id="upcoming" role="tabpanel" aria-labelledby="upcoming-tab">
+        {% if upcoming_trainings %}
         <div class="table-responsive">
             <table class="table">
                 <thead>
                     <tr>
                         <th class="text-start">Дата и время</th>
-                        <th class="text-center">Количество участников</th>
+                        <th class="text-center">Участники</th>
                         <th class="text-center">Статус</th>
                         <th class="text-center">Действия</th>
                     </tr>
                 </thead>
                 <tbody id="upcoming-trainings">
                     {% for training in upcoming_trainings %}
-                    <tr>
+                    <tr data-training-id="{{ training.id }}" data-date="{{ training.date_time.strftime('%Y-%m-%d') }}">
                         <td class="text-start">
-                            {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
-                            {% if training.event_type == 'game' %}
-                                <span class="badge bg-danger">🏒 Игра</span>
-                            {% else %}
-                                <span class="badge bg-info text-dark">Тренировка</span>
-                            {% endif %}
+                            <button type="button" class="training-toggle" aria-expanded="false" aria-controls="participants-row-{{ training.id }}">
+                                <i class="icon chevron-right" aria-hidden="true"></i>
+                                {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
+                            </button>
                         </td>
                         <td class="text-center">{{ training.registrations|length }}/{{ training.max_participants }}</td>
                         <td class="text-center">
@@ -59,37 +60,42 @@
                             {% set paid_count = non_goalkeeper_regs|selectattr('paid')|list|length %}
                             {% set total_count = non_goalkeeper_regs|length %}
                             {% if total_count > 0 and paid_count == total_count %}
-                                <span class="badge bg-success">✅ Все оплатили</span>
+                                <span class="badge bg-success">Все оплатили</span>
                             {% elif total_count > 0 %}
-                                <span class="badge bg-warning">⏳ Есть неоплаченные</span>
+                                <span class="badge bg-warning">Есть неоплаченные</span>
                             {% else %}
-                                <span class="badge bg-secondary">📝 Нет участников</span>
+                                <span class="badge bg-secondary">Нет участников</span>
                             {% endif %}
                         </td>
                         <td class="text-center">
                             <div class="btn-group" role="group">
                                 <button class="btn btn-sm btn-success" onclick='showQuickAddModal({{ training.id }})' title="Быстрое добавление">
-                                    ➕
+                                    <i class="icon user-round-plus"></i>
                                 </button>
-                                <button class="btn btn-sm btn-info" onclick='toggleParticipants({{ training.id }})' title="Участники">
-                                    👥
+                                <button class="btn btn-sm btn-info" aria-expanded="false" aria-controls="participants-row-{{ training.id }}" title="Участники">
+                                    <i class="icon users"></i>
                                 </button>
                                 <button class="btn btn-sm btn-warning" id="rename-btn-{{ training.id }}" 
                                         onclick='showRenameModal({{ training.id }})' disabled title="Переименовать">
-                                    ✏️
+                                    <i class="icon pencil"></i>
                                 </button>
                                 <button class="btn btn-sm btn-danger" onclick='deleteTraining({{ training.id }})' title="Удалить">
-                                    🗑️
+                                    <i class="icon trash-2"></i>
                                 </button>
                             </div>
                         </td>
                     </tr>
             <!-- Скрытая строка для участников -->
-            <tr id="participants-row-{{ training.id }}" class="participants-row" style="display: table-row;">
+            <tr id="participants-row-{{ training.id }}" class="participants-row" hidden>
                 <td colspan="4">
                     <div class="card">
                         <div class="card-body">
-                            <h6 class="card-title">Список участников тренировки {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}</h6>
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                                <h6 class="mb-0">Участники · {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}</h6>
+                                <button type="button" class="btn btn-primary lineup-open" hidden>
+                                    <i class="icon users me-2"></i>Составить список
+                                </button>
+                            </div>
                             
                             <!-- Таблица вратарей -->
                             <div class="goalkeepers-table-container" id="goalkeepers-table-{{ training.id }}" style="display: none;">
@@ -141,18 +147,9 @@
                             
                             <!-- Общая кнопка распределения на команды -->
                             <div class="text-center mt-3" id="distribute-button-container-{{ training.id }}" style="display: none;">
-                                <button class="btn btn-secondary btn-lg" id="distribute-teams-{{ training.id }}"
+                                <button class="btn btn-secondary btn-lg" id="distribute-teams-{{ training.id }}" 
                                         onclick='distributeTeams({{ training.id }})' disabled>
                                     🏒 Распределить на команды
-                                </button>
-                            </div>
-                            <div class="text-center mt-2">
-                                <button class="btn btn-outline-primary" onclick='showRosterPreview({{ training.id }})'>
-                                    👁 Предпросмотр списка
-                                </button>
-                                <button class="btn btn-outline-secondary" onclick='publishRoster({{ training.id }})'
-                                        title="Опубликовать список в канал заново — если сообщение удалили или бот был недоступен">
-                                    📢 Опубликовать список
                                 </button>
                             </div>
                         </div>
@@ -163,16 +160,24 @@
         </tbody>
     </table>
 </div>
+        {% else %}
+        <div class="empty">
+            <i class="icon calendar-days"></i>
+            <h2>Тренировок пока нет</h2>
+            <p>Добавьте тренировку или выберите дату в календаре.</p>
+        </div>
+        {% endif %}
     </div>
     
     <!-- Вкладка прошедших тренировок -->
     <div class="tab-pane fade" id="past" role="tabpanel" aria-labelledby="past-tab">
+        {% if past_trainings %}
         <div class="table-responsive">
             <table class="table">
                 <thead>
                     <tr>
                         <th class="text-start">Дата и время</th>
-                        <th class="text-center">Количество участников</th>
+                        <th class="text-center">Участники</th>
                         <th class="text-center">Статистика</th>
                         <th class="text-center">Статус</th>
                         <th class="text-center">Действия</th>
@@ -180,14 +185,12 @@
                 </thead>
                 <tbody id="past-trainings">
                     {% for training in past_trainings %}
-                    <tr>
+                    <tr data-training-id="{{ training.id }}" data-date="{{ training.date_time.strftime('%Y-%m-%d') }}">
                         <td class="text-start">
-                            {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
-                            {% if training.event_type == 'game' %}
-                                <span class="badge bg-danger">🏒 Игра</span>
-                            {% else %}
-                                <span class="badge bg-info text-dark">Тренировка</span>
-                            {% endif %}
+                            <button type="button" class="training-toggle" aria-expanded="false" aria-controls="past-participants-row-{{ training.id }}">
+                                <i class="icon chevron-right" aria-hidden="true"></i>
+                                {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
+                            </button>
                         </td>
                         <td class="text-center">{{ training.registrations|length }}/{{ training.max_participants }}</td>
                         <td class="text-center">
@@ -199,26 +202,26 @@
                         </td>
                         <td class="text-center">
                             {% if total_count > 0 and paid_count == total_count %}
-                                <span class="badge bg-success">✅ Все оплатили</span>
+                                <span class="badge bg-success">Все оплатили</span>
                             {% elif total_count > 0 %}
-                                <span class="badge bg-warning">⏳ Есть неоплаченные</span>
+                                <span class="badge bg-warning">Есть неоплаченные</span>
                             {% else %}
-                                <span class="badge bg-secondary">📝 Нет участников</span>
+                                <span class="badge bg-secondary">Нет участников</span>
                             {% endif %}
                         </td>
                         <td class="text-center">
                             <div class="btn-group" role="group">
-                                <button class="btn btn-sm btn-info" onclick='togglePastParticipants({{ training.id }})' title="Участники">
-                                    👥
+                                <button class="btn btn-sm btn-info" aria-expanded="false" aria-controls="past-participants-row-{{ training.id }}" title="Участники">
+                                    <i class="icon users"></i>
                                 </button>
                                 <button class="btn btn-sm btn-secondary" onclick='viewPastTrainingStats({{ training.id }})' title="Статистика">
-                                    📊
+                                    <i class="icon chart-column"></i>
                                 </button>
                             </div>
                         </td>
                     </tr>
                     <!-- Скрытая строка для участников прошедших тренировок -->
-                    <tr id="past-participants-row-{{ training.id }}" class="participants-row" style="display: none;">
+                    <tr id="past-participants-row-{{ training.id }}" class="participants-row" hidden>
                         <td colspan="5">
                             <div class="card">
                                 <div class="card-body">
@@ -240,59 +243,33 @@
                 </tbody>
             </table>
         </div>
+        {% else %}
+        <div class="empty">
+            <i class="icon calendar-days"></i>
+            <h2>Нет прошедших тренировок</h2>
+            <p>Здесь отображаются тренировки за последние 7 дней.</p>
+        </div>
+        {% endif %}
     </div>
 </div>
 
-<!-- Модальное окно для добавления тренировки -->
+</section>
+{{ calendar() }}
+</div>
+<script src="/static/calendar.js" defer></script>
+{% include "lineup.html" %}
+<script src="/static/lineup.js"></script>
+
 <div class="modal fade" id="addTrainingModal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title">Добавить событие</h5>
+                <h5 class="modal-title">Добавить тренировку</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
                 <form id="addTrainingForm" method="POST">
-                    <div class="mb-3">
-                        <label for="event_type" class="form-label">Тип события</label>
-                        <select class="form-select" id="event_type" name="event_type" required>
-                            <option value="training" selected>Тренировка</option>
-                            <option value="game">Игра</option>
-                        </select>
-                    </div>
-                    <div class="mb-3">
-                        <label for="training_date" class="form-label">Дата</label>
-                        <input type="date" class="form-control" id="training_date" name="training_date" required>
-                    </div>
-                    <div class="mb-3">
-                        <label for="training_time" class="form-label">Время начала</label>
-                        {# Текст, а не type="time": тот показывает AM/PM при английской локали
-                           браузера, и переключить его на 24 часа со страницы нельзя #}
-                        <input type="text" class="form-control time-24h" id="training_time" name="training_time"
-                               inputmode="numeric" maxlength="5" placeholder="21:30" required
-                               pattern="([01][0-9]|2[0-3]):[0-5][0-9]" title="ЧЧ:ММ, 24-часовой формат"
-                               value="{{ settings.get('roster.default_start_time', '') }}">
-                        <small class="form-text text-muted">Формат: ЧЧ:ММ, 24 часа (например: 21:30)</small>
-                    </div>
-                    <div class="mb-3">
-                        <label for="training_end_time" class="form-label">Время окончания</label>
-                        <input type="text" class="form-control time-24h" id="training_end_time" name="training_end_time"
-                               inputmode="numeric" maxlength="5" placeholder="23:00"
-                               pattern="([01][0-9]|2[0-3]):[0-5][0-9]" title="ЧЧ:ММ, 24-часовой формат"
-                               value="{{ settings.get('roster.default_end_time', '') }}">
-                        <small class="form-text text-muted">Показывается в шапке списка: «21.30 - 23.00»</small>
-                    </div>
-                    <div class="mb-3">
-                        <label for="training_venue" class="form-label">Арена</label>
-                        <input type="text" class="form-control" id="training_venue" name="training_venue"
-                               value="{{ settings.get('roster.default_venue', '') }}" placeholder="Арена Айс Атлетикс">
-                    </div>
-                    <div class="mb-3">
-                        <label for="training_deadline" class="form-label">Текст в шапке</label>
-                        <input type="text" class="form-control" id="training_deadline" name="training_deadline"
-                               value="{{ settings.get('roster.default_deadline_text', '') }}"
-                               placeholder="❗ Запись до 22:00 ❗">
-                    </div>
+                    {{ fields('training') }}
                     <div class="mb-3">
                         <label for="max_participants" class="form-label">Максимум участников</label>
                         <input type="number" class="form-control" id="max_participants" name="max_participants" value="22" min="1" required>
@@ -333,7 +310,7 @@
                             </div>
                             <div class="col-md-3">
                                 <button type="button" class="btn btn-success w-100" onclick="addPlayerByUsername()">
-                                    ➕ Добавить
+                                    <i class="icon user-round-plus"></i> Добавить
                                 </button>
                             </div>
                         </div>
@@ -411,105 +388,7 @@
     </div>
 </div>
 
-<!-- Предпросмотр списка: показывает ровно тот текст, который уйдёт в Telegram -->
-<div class="modal fade" id="rosterPreviewModal" tabindex="-1">
-    <div class="modal-dialog modal-lg">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title">Предпросмотр списка</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body">
-                <div id="rosterPreviewWarnings"></div>
-                <pre id="rosterPreviewText" class="roster-preview"></pre>
-                <div class="text-muted small" id="rosterPreviewLength"></div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-outline-secondary" onclick="copyRosterPreview()">Скопировать</button>
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
-            </div>
-        </div>
-    </div>
-</div>
-
 <script>
-// Амплуа приходят с сервера: значения не дублируются в шаблоне и автоматически
-// подхватят следующее изменение перечисления PositionType.
-const POSITION_OPTIONS = [
-    { value: '', label: '—' }{% for value, label in positions %},
-    { value: {{ value|tojson }}, label: {{ label|tojson }} }{% endfor %}
-];
-
-// Текст берём с сервера как есть — от того же рендерера, что отправляет сообщение в
-// Telegram. Пересобирать разметку на клиенте нельзя: предпросмотр и сообщение
-// неизбежно разъехались бы.
-function showRosterPreview(trainingId) {
-    const modal = new bootstrap.Modal(document.getElementById('rosterPreviewModal'));
-    const textEl = document.getElementById('rosterPreviewText');
-    const warnEl = document.getElementById('rosterPreviewWarnings');
-    const lenEl = document.getElementById('rosterPreviewLength');
-
-    textEl.textContent = 'Загрузка…';
-    warnEl.innerHTML = '';
-    lenEl.textContent = '';
-    modal.show();
-
-    fetch(`/training/${trainingId}/roster/preview`, { credentials: 'include' })
-        .then(response => response.json())
-        .then(data => {
-            if (!data.success) {
-                textEl.textContent = 'Ошибка: ' + (data.error || 'неизвестная ошибка');
-                return;
-            }
-            // Именно textContent: фамилии приходят от людей, вставлять их как HTML нельзя
-            textEl.textContent = data.text;
-            lenEl.textContent = `${data.length} из ${data.limit} символов Telegram`;
-            if (data.warnings && data.warnings.length) {
-                warnEl.innerHTML =
-                    '<div class="alert alert-warning py-2"><strong>Требует внимания:</strong><ul class="mb-0"></ul></div>';
-                const list = warnEl.querySelector('ul');
-                data.warnings.forEach(function (warning) {
-                    const li = document.createElement('li');
-                    li.textContent = warning;
-                    list.appendChild(li);
-                });
-            }
-        })
-        .catch(error => {
-            console.error(error);
-            textEl.textContent = 'Не удалось загрузить предпросмотр';
-        });
-}
-
-// Повторная публикация: нужна, когда сообщение удалили из канала, бот лежал в момент
-// создания тренировки или у него отбирали права.
-function publishRoster(trainingId) {
-    if (!confirm('Опубликовать список в канал заново? В канале появится новое сообщение.')) {
-        return;
-    }
-    fetch(`/training/${trainingId}/roster/publish`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' }
-    })
-        .then(response => response.json())
-        .then(data => {
-            alert(data.success ? 'Список опубликован' : 'Ошибка: ' + (data.error || 'неизвестная'));
-        })
-        .catch(error => {
-            console.error(error);
-            alert('Не удалось опубликовать список');
-        });
-}
-
-function copyRosterPreview() {
-    const text = document.getElementById('rosterPreviewText').textContent;
-    navigator.clipboard.writeText(text).then(
-        function () { alert('Список скопирован'); },
-        function () { alert('Не удалось скопировать'); }
-    );
-}
-
 function deleteTraining(trainingId) {
     if (confirm('Вы уверены, что хотите удалить эту тренировку?')) {
         fetch(`/training/${trainingId}`, {
@@ -526,25 +405,22 @@ function deleteTraining(trainingId) {
     }
 }
 
-// Функция для переключения отображения участников
-function toggleParticipants(trainingId) {
-    const participantsRow = document.getElementById(`participants-row-${trainingId}`);
-    const participantsContent = document.getElementById(`participants-content-${trainingId}`);
-    const participantsTable = document.getElementById(`participants-table-${trainingId}`);
-    
-    if (participantsRow.style.display === 'none') {
-        // Показываем строку с участниками
-        participantsRow.style.display = 'table-row';
-        
-        // Загружаем данные об участниках, если еще не загружены
-        if (participantsContent.innerHTML.includes('Загрузка участников')) {
-            loadParticipants(trainingId);
-        }
-    } else {
-        // Скрываем строку с участниками
-        participantsRow.style.display = 'none';
-    }
-}
+document.querySelectorAll('tr[data-training-id]').forEach(row => {
+    const details = row.nextElementSibling;
+    const controls = row.querySelectorAll('button[aria-controls]');
+    row.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (button && !button.hasAttribute('aria-controls')) return;
+
+        details.hidden = !details.hidden;
+        controls.forEach(control => control.setAttribute('aria-expanded', String(!details.hidden)));
+        if (details.hidden || details.dataset.requested) return;
+
+        details.dataset.requested = 'true';
+        const load = row.closest('#past-trainings') ? loadPastParticipants : loadParticipants;
+        load(row.dataset.trainingId);
+    });
+});
 
 // Функция для загрузки данных об участниках
 function loadParticipants(trainingId) {
@@ -559,6 +435,9 @@ function loadParticipants(trainingId) {
     })
         .then(response => response.json())
         .then(data => {
+            const lineupButton = participantsContent.closest('.card-body').querySelector('.lineup-open');
+            lineupButton.hidden = !data.participants.length;
+            lineupButton.onclick = () => openLineup(trainingId, data);
             if (data.participants.length > 0) {
                 // Разделяем участников на вратарей и полевых игроков
                 const goalkeepers = data.participants.filter(p => p.goalkeeper);
@@ -627,6 +506,7 @@ function loadParticipants(trainingId) {
             }
         })
         .catch(error => {
+            delete participantsContent.closest('.participants-row').dataset.requested;
             participantsContent.innerHTML = '<div class="alert alert-danger">Ошибка загрузки данных об участниках</div>';
             console.error('Error:', error);
         });
@@ -640,10 +520,6 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
     const effectiveJersey = participant.jersey_type || participant.preferred_jersey_type || '';
     const lightChecked = (effectiveJersey === 'light') ? 'checked' : '';
     const darkChecked = (effectiveJersey === 'dark') ? 'checked' : '';
-    const blueChecked = (effectiveJersey === 'blue') ? 'checked' : '';
-    const yellowChecked = (effectiveJersey === 'yellow') ? 'checked' : '';
-    const redChecked = (effectiveJersey === 'red') ? 'checked' : '';
-    const greenChecked = (effectiveJersey === 'green') ? 'checked' : '';
     const savedJerseyType = participant.jersey_type || '';
     
     
@@ -655,10 +531,6 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                     <strong>${index + 1}. ${participant.name}</strong>
                     <button type="button" class="btn btn-sm btn-outline-secondary ms-2 remember-prefs-btn" data-is-goalkeeper="true" onclick="event.stopPropagation(); rememberParticipantPreferences(${trainingId}, ${participant.id}, true)" title="Сохранить майку для последующих записей" ${effectiveJersey ? '' : 'disabled'}>Запомнить</button>
                     ${participant.team_assigned ? '<span class="badge bg-success ms-2">✓ Команда назначена</span>' : ''}
-                    ${participant.roster_member
-                        ? '<span class="badge bg-primary ms-2" title="Игрок в постоянном составе — попадает в список тренировки">В составе</span>'
-                        : '<span class="badge bg-secondary ms-2" title="Не в составе: в опубликованном списке попадёт в резерв. Нажмите «Запомнить», чтобы добавить">Резерв</span>'}
-                    <span class="badge bg-success ms-2" title="Игрок записан на тренировку">✅ Записан</span>
                     <br>
                     <small class="text-muted">
                         Записался: ${participant.registered_at}
@@ -669,29 +541,29 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                 <div class="jersey-options-grid">
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="light-${trainingId}-${index}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
+                               id="light-${trainingId}-goalie-${index}"
                                value="light" 
                                data-participant="${participant.name}"
                                data-participant-id="${participant.id}"
                                ${lightChecked}
                                data-saved-jersey="${savedJerseyType}"
                                onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="light-${trainingId}-${index}">
+                        <label class="form-check-label ms-1" for="light-${trainingId}-goalie-${index}">
                             <span class="jersey-circle jersey-circle--light" title="Белая"></span>
                         </label>
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="dark-${trainingId}-${index}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
+                               id="dark-${trainingId}-goalie-${index}"
                                value="dark" 
                                data-participant="${participant.name}"
                                data-participant-id="${participant.id}"
                                ${darkChecked}
                                data-saved-jersey="${savedJerseyType}"
                                onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="dark-${trainingId}-${index}">
+                        <label class="form-check-label ms-1" for="dark-${trainingId}-goalie-${index}">
                             <span class="jersey-circle jersey-circle--dark" title="Чёрная"></span>
                         </label>
                     </div>
@@ -708,6 +580,8 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
     } else {
         // Создаем строку для полевого игрока (майки + амплуа)
         const effectivePosition = participant.position_type || participant.preferred_position_type || '';
+        const forwardChecked = (effectivePosition === 'forward') ? 'checked' : '';
+        const defenderChecked = (effectivePosition === 'defender') ? 'checked' : '';
         const savedPositionType = participant.position_type || '';
         
         row.innerHTML = `
@@ -716,10 +590,6 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                     <strong>${index + 1}. ${participant.name}</strong>
                     <button type="button" class="btn btn-sm btn-outline-secondary ms-2 remember-prefs-btn" data-is-goalkeeper="false" onclick="event.stopPropagation(); rememberParticipantPreferences(${trainingId}, ${participant.id}, false)" title="Сохранить майку и амплуа для последующих записей" ${(effectiveJersey && effectivePosition) ? '' : 'disabled'}>Запомнить</button>
                     ${participant.team_assigned ? '<span class="badge bg-success ms-2">✓ Команда назначена</span>' : ''}
-                    ${participant.roster_member
-                        ? '<span class="badge bg-primary ms-2" title="Игрок в постоянном составе — попадает в список тренировки">В составе</span>'
-                        : '<span class="badge bg-secondary ms-2" title="Не в составе: в опубликованном списке попадёт в резерв. Нажмите «Запомнить», чтобы добавить">Резерв</span>'}
-                    <span class="badge bg-success ms-2" title="Игрок записан на тренировку">✅ Записан</span>
                     <br>
                     <small class="text-muted">
                         Записался: ${participant.registered_at}
@@ -730,7 +600,7 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                 <div class="jersey-options-grid">
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
                                id="light-${trainingId}-${index}" 
                                value="light" 
                                data-participant="${participant.name}"
@@ -744,7 +614,7 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
                                id="dark-${trainingId}-${index}" 
                                value="dark" 
                                data-participant="${participant.name}"
@@ -756,75 +626,39 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                             <span class="jersey-circle jersey-circle--dark" title="Чёрная"></span>
                         </label>
                     </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="blue-${trainingId}-${index}" 
-                               value="blue" 
-                               data-participant="${participant.name}"
-                               data-participant-id="${participant.id}"
-                               ${blueChecked}
-                               data-saved-jersey="${savedJerseyType}"
-                               onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="blue-${trainingId}-${index}">
-                            <span class="jersey-circle jersey-circle--blue" title="Синяя"></span>
-                        </label>
-                    </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="yellow-${trainingId}-${index}" 
-                               value="yellow" 
-                               data-participant="${participant.name}"
-                               data-participant-id="${participant.id}"
-                               ${yellowChecked}
-                               data-saved-jersey="${savedJerseyType}"
-                               onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="yellow-${trainingId}-${index}">
-                            <span class="jersey-circle jersey-circle--yellow" title="Жёлтая"></span>
-                        </label>
-                    </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio"
-                               name="jersey-type-${trainingId}-${participant.name}"
-                               id="red-${trainingId}-${index}"
-                               value="red"
-                               data-participant="${participant.name}"
-                               data-participant-id="${participant.id}"
-                               ${redChecked}
-                               data-saved-jersey="${savedJerseyType}"
-                               onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="red-${trainingId}-${index}">
-                            <span class="jersey-circle jersey-circle--red" title="Красная"></span>
-                        </label>
-                    </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio"
-                               name="jersey-type-${trainingId}-${participant.name}"
-                               id="green-${trainingId}-${index}"
-                               value="green"
-                               data-participant="${participant.name}"
-                               data-participant-id="${participant.id}"
-                               ${greenChecked}
-                               data-saved-jersey="${savedJerseyType}"
-                               onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="green-${trainingId}-${index}">
-                            <span class="jersey-circle jersey-circle--green" title="Зелёная"></span>
-                        </label>
-                    </div>
                 </div>
             </td>
             <td class="text-center">
-                <select class="form-select form-select-sm position-select"
-                        name="position-type-${trainingId}-${participant.id}"
-                        data-participant="${participant.name}"
-                        data-participant-id="${participant.id}"
-                        data-saved-position="${savedPositionType}"
-                        onchange="checkSelectionChanges(${trainingId})">
-                    ${POSITION_OPTIONS.map(function (opt) {
-                        return `<option value="${opt.value}" ${effectivePosition === opt.value ? 'selected' : ''}>${opt.label}</option>`;
-                    }).join('')}
-                </select>
+                <div class="d-flex flex-column align-items-center gap-2">
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" 
+                               name="position-type-${trainingId}-${participant.id}"
+                               id="forward-${trainingId}-${index}" 
+                               value="forward" 
+                               data-participant="${participant.name}"
+                               data-participant-id="${participant.id}"
+                               ${forwardChecked}
+                               data-saved-position="${savedPositionType}"
+                               onchange="checkSelectionChanges(${trainingId})">
+                        <label class="form-check-label ms-1" for="forward-${trainingId}-${index}">
+                            Нап
+                        </label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" 
+                               name="position-type-${trainingId}-${participant.id}"
+                               id="defender-${trainingId}-${index}" 
+                               value="defender" 
+                               data-participant="${participant.name}"
+                               data-participant-id="${participant.id}"
+                               ${defenderChecked}
+                               data-saved-position="${savedPositionType}"
+                               onchange="checkSelectionChanges(${trainingId})">
+                        <label class="form-check-label ms-1" for="defender-${trainingId}-${index}">
+                            Зщ
+                        </label>
+                    </div>
+                </div>
             </td>
             <td class="text-center">
                 <span class="badge ${participant.paid ? 'bg-success' : 'bg-danger'}">
@@ -858,10 +692,8 @@ function rememberParticipantPreferences(trainingId, participantId, isGoalkeeper)
     const jersey_type = jerseyRadio ? jerseyRadio.value : null;
     let position_type = null;
     if (!isGoalkeeper) {
-        // Амплуа теперь <select>, а не радиокнопки: селектор input[...]:checked
-        // ничего не находил, и «Запомнить» сохраняло цвет, но не амплуа.
-        const positionSelect = row.querySelector('[name^="position-type"]');
-        position_type = positionSelect && positionSelect.value ? positionSelect.value : null;
+        const positionRadio = row.querySelector('input[name^="position-type"]:checked');
+        position_type = positionRadio ? positionRadio.value : null;
     }
     fetch(`/training/${trainingId}/participant/${participantId}/remember-preferences`, {
         method: 'POST',
@@ -872,14 +704,6 @@ function rememberParticipantPreferences(trainingId, participantId, isGoalkeeper)
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            // «Запомнить» заодно вносит игрока в состав — меняем бейдж на месте,
-            // чтобы не гадать, попадёт он в список или в резерв
-            const badge = row.querySelector('.badge.bg-secondary');
-            if (badge) {
-                badge.className = 'badge bg-primary ms-2';
-                badge.textContent = 'В составе';
-                badge.title = 'Игрок в постоянном составе — попадает в список тренировки';
-            }
             if (typeof alert !== 'undefined') alert('✅ ' + data.message);
         } else {
             alert('Ошибка: ' + (data.error || 'Не удалось сохранить'));
@@ -912,37 +736,61 @@ function checkSelectionChanges(trainingId) {
     // Если есть только вратари (нет полевых игроков), то команды проверять не нужно
     const hasFieldPlayers = participantRows.length > 0;
     
-    // Проверяем обычных участников
-    participantRows.forEach((row) => {
-        // Ищем контролы по префиксу имени, а не по id вида "light-${trainingId}-${index}":
-        // прежняя привязка к индексу строки ломалась при любой пересортировке, а список
-        // теперь приходит с сервера уже отсортированным.
-        const anyJersey = row.querySelector('input[name^="jersey-type"]');
-        const jerseyChecked = row.querySelector('input[name^="jersey-type"]:checked');
-        const positionSelect = row.querySelector('[name^="position-type"]');
-        if (!anyJersey) return;
-
-        const participantId = anyJersey.getAttribute('data-participant-id');
-        const participantName = anyJersey.getAttribute('data-participant') || 'Unknown';
-        const savedJerseyType = anyJersey.getAttribute('data-saved-jersey') || '';
-        const savedPositionType = positionSelect ? (positionSelect.getAttribute('data-saved-position') || '') : '';
-
-        const jersey = jerseyChecked ? jerseyChecked.value : '';
-        const position = positionSelect ? positionSelect.value : '';
-        const jerseySelected = !!jersey;
-        const positionSelected = !!position;
+        // Проверяем обычных участников
+        participantRows.forEach((row, index) => {
+            const lightRadio = row.querySelector('input[value="light"]');
+            const darkRadio = row.querySelector('input[value="dark"]');
+            const forwardRadio = row.querySelector(`input[id="forward-${trainingId}-${index}"]`);
+            const defenderRadio = row.querySelector(`input[id="defender-${trainingId}-${index}"]`);
+            const participantName = lightRadio ? lightRadio.getAttribute('data-participant') : 'Unknown';
+        
+        
+        // Получаем сохраненные значения из атрибутов data
+        const savedJerseyType = lightRadio ? lightRadio.getAttribute('data-saved-jersey') : '';
+        const savedPositionType = forwardRadio ? forwardRadio.getAttribute('data-saved-position') : '';
+        
+        let jerseySelected = false;
+        let positionSelected = false;
         let participantChanged = false;
-
-        // Ключ — id регистрации, а не фамилия: однофамильцы больше не схлопываются
-        // в одну запись. Имя передаётся рядом для обратной совместимости сервера.
-        if (jerseySelected || positionSelected) {
-            participantSelections[participantId] = { name: participantName };
-            if (jerseySelected) participantSelections[participantId].jersey = jersey;
-            if (positionSelected) participantSelections[participantId].position = position;
+        
+        // Проверяем выбор майки
+        if (lightRadio && lightRadio.checked) {
+            participantSelections[participantName] = { jersey: 'light' };
+            jerseySelected = true;
+            if (savedJerseyType !== 'light') {
+                participantChanged = true;
+            }
+        } else if (darkRadio && darkRadio.checked) {
+            participantSelections[participantName] = { jersey: 'dark' };
+            jerseySelected = true;
+            if (savedJerseyType !== 'dark') {
+                participantChanged = true;
+            }
         }
-        if (jerseySelected && savedJerseyType !== jersey) participantChanged = true;
-        if (positionSelected && savedPositionType !== position) participantChanged = true;
-
+        
+        // Проверяем выбор амплуа для полевых игроков
+        if (forwardRadio && defenderRadio) {
+            if (forwardRadio.checked) {
+                if (!participantSelections[participantName]) {
+                    participantSelections[participantName] = {};
+                }
+                participantSelections[participantName].position = 'forward';
+                positionSelected = true;
+                if (savedPositionType !== 'forward') {
+                    participantChanged = true;
+                }
+            } else if (defenderRadio.checked) {
+                if (!participantSelections[participantName]) {
+                    participantSelections[participantName] = {};
+                }
+                participantSelections[participantName].position = 'defender';
+                positionSelected = true;
+                if (savedPositionType !== 'defender') {
+                    participantChanged = true;
+                }
+            }
+        }
+        
         if (!jerseySelected) allJerseysSelected = false;
         if (!positionSelected) allPositionsSelected = false;
         if (participantChanged) {
@@ -954,25 +802,36 @@ function checkSelectionChanges(trainingId) {
         if (rememberBtn) rememberBtn.disabled = !(jerseySelected && positionSelected);
     });
     
-    // Проверяем вратарей (у них только светлая и тёмная майка, амплуа не выбирается)
-    goalkeeperRows.forEach((row) => {
-        const anyJersey = row.querySelector('input[name^="jersey-type"]');
-        const jerseyChecked = row.querySelector('input[name^="jersey-type"]:checked');
-        if (!anyJersey) return;
-
-        const participantId = anyJersey.getAttribute('data-participant-id');
-        const participantName = anyJersey.getAttribute('data-participant') || 'Unknown';
-        const savedJerseyType = anyJersey.getAttribute('data-saved-jersey') || '';
-
-        const jersey = jerseyChecked ? jerseyChecked.value : '';
-        const jerseySelected = !!jersey;
-
-        if (jerseySelected) {
-            participantSelections[participantId] = { jersey: jersey, name: participantName };
-        } else {
-            allJerseysSelected = false;
+    // Проверяем вратарей
+    goalkeeperRows.forEach((row, index) => {
+        const lightRadio = row.querySelector('input[value="light"]');
+        const darkRadio = row.querySelector('input[value="dark"]');
+        const participantName = lightRadio ? lightRadio.getAttribute('data-participant') : 'Unknown';
+        
+        
+        // Получаем сохраненные значения из атрибутов data
+        const savedJerseyType = lightRadio ? lightRadio.getAttribute('data-saved-jersey') : '';
+        
+        let jerseySelected = false;
+        let participantChanged = false;
+        
+        // Проверяем выбор майки (у вратарей только светлая и тёмная)
+        if (lightRadio && lightRadio.checked) {
+            participantSelections[participantName] = { jersey: 'light' };
+            jerseySelected = true;
+            if (savedJerseyType !== 'light') {
+                participantChanged = true;
+            }
+        } else if (darkRadio && darkRadio.checked) {
+            participantSelections[participantName] = { jersey: 'dark' };
+            jerseySelected = true;
+            if (savedJerseyType !== 'dark') {
+                participantChanged = true;
+            }
         }
-        if (jerseySelected && savedJerseyType !== jersey) {
+        
+        if (!jerseySelected) allJerseysSelected = false;
+        if (participantChanged) {
             hasChanges = true;
             changedParticipants.push(participantName);
         }
@@ -985,11 +844,6 @@ function checkSelectionChanges(trainingId) {
     // Кнопка активна если все майки выбраны И (нет полевых игроков ИЛИ у всех полевых игроков выбрано амплуа)
     const canDistribute = allJerseysSelected && (!hasFieldPlayers || allPositionsSelected);
     
-    // Здесь была переменная allTeamsSelected, которой нигде не объявлено: чтение
-    // необъявленного идентификатора бросает ReferenceError, и функция падала до того,
-    // как включала кнопку и заполняла window.participantSelections_*. Распределение
-    // на команды из-за этого не работало вообще.
-    console.log(`allJerseysSelected: ${allJerseysSelected}, allPositionsSelected: ${allPositionsSelected}, hasFieldPlayers: ${hasFieldPlayers}, canDistribute: ${canDistribute}`);
     
     if (canDistribute) {
         if (distributeButton) {
@@ -1098,17 +952,22 @@ function distributeTeams(trainingId) {
             if (participantsTbody) {
                 const participantRows = participantsTbody.querySelectorAll('tr');
                 participantRows.forEach((row, index) => {
-                    // Запоминаем сохранённое значение на всех радиокнопках группы,
-                    // чтобы следующая проверка изменений сравнивала с актуальным.
-                    const jerseyChecked = row.querySelector('input[name^="jersey-type"]:checked');
-                    if (jerseyChecked) {
-                        row.querySelectorAll('input[name^="jersey-type"]').forEach(function (input) {
-                            input.setAttribute('data-saved-jersey', jerseyChecked.value);
-                        });
+                    const lightRadio = row.querySelector('input[value="light"]');
+                    const darkRadio = row.querySelector('input[value="dark"]');
+                    
+                    if (lightRadio && lightRadio.checked) {
+                        lightRadio.setAttribute('data-saved-jersey', 'light');
+                    } else if (darkRadio && darkRadio.checked) {
+                        darkRadio.setAttribute('data-saved-jersey', 'dark');
                     }
-                    const positionSelect = row.querySelector('[name^="position-type"]');
-                    if (positionSelect) {
-                        positionSelect.setAttribute('data-saved-position', positionSelect.value);
+                    
+                    const forwardRadio = row.querySelector(`input[id="forward-${trainingId}-${index}"]`);
+                    const defenderRadio = row.querySelector(`input[id="defender-${trainingId}-${index}"]`);
+                    
+                    if (forwardRadio && forwardRadio.checked) {
+                        forwardRadio.setAttribute('data-saved-position', 'forward');
+                    } else if (defenderRadio && defenderRadio.checked) {
+                        defenderRadio.setAttribute('data-saved-position', 'defender');
                     }
                 });
             }
@@ -1117,19 +976,13 @@ function distributeTeams(trainingId) {
             if (goalkeepersTbody) {
                 const goalkeeperRows = goalkeepersTbody.querySelectorAll('tr');
                 goalkeeperRows.forEach((row, index) => {
-                    const lightRadio = row.querySelector(`input[id="light-${trainingId}-${index}"]`);
-                    const darkRadio = row.querySelector(`input[id="dark-${trainingId}-${index}"]`);
-                    const blueRadio = row.querySelector(`input[id="blue-${trainingId}-${index}"]`);
-                    const yellowRadio = row.querySelector(`input[id="yellow-${trainingId}-${index}"]`);
+                    const lightRadio = row.querySelector('input[value="light"]');
+                    const darkRadio = row.querySelector('input[value="dark"]');
                     
                     if (lightRadio && lightRadio.checked) {
                         lightRadio.setAttribute('data-saved-jersey', 'light');
                     } else if (darkRadio && darkRadio.checked) {
                         darkRadio.setAttribute('data-saved-jersey', 'dark');
-                    } else if (blueRadio && blueRadio.checked) {
-                        blueRadio.setAttribute('data-saved-jersey', 'blue');
-                    } else if (yellowRadio && yellowRadio.checked) {
-                        yellowRadio.setAttribute('data-saved-jersey', 'yellow');
                     }
                 });
             }
@@ -1172,9 +1025,13 @@ function distributeTeams(trainingId) {
             if (participantsTbody) {
                 const participantRows = participantsTbody.querySelectorAll('tr');
                 participantRows.forEach((row) => {
-                    const hasJersey = !!row.querySelector('input[name^="jersey-type"]:checked');
-                    const positionSelectForBadge = row.querySelector('[name^="position-type"]');
-                    const hasPosition = !!(positionSelectForBadge && positionSelectForBadge.value);
+                    const lightRadio = row.querySelector('input[type="radio"][value="light"]');
+                    const darkRadio = row.querySelector('input[type="radio"][value="dark"]');
+                    const forwardRadio = row.querySelector('input[type="radio"][value="forward"]');
+                    const defenderRadio = row.querySelector('input[type="radio"][value="defender"]');
+                    
+                    const hasJersey = (lightRadio && lightRadio.checked) || (darkRadio && darkRadio.checked);
+                    const hasPosition = (forwardRadio && forwardRadio.checked) || (defenderRadio && defenderRadio.checked);
                     
                     if (hasJersey && hasPosition) {
                         // Находим первую ячейку с именем игрока
@@ -1220,9 +1077,8 @@ document.getElementById('addTrainingForm').addEventListener('submit', function(e
     
     // Объединяем дату и время в один параметр
     const date = document.getElementById('training_date').value;
-    // Нормализуем и здесь: при отправке по Enter blur у поля не срабатывает
-    const time = normalizeTime24(document.getElementById('training_time').value);
-
+    const time = document.getElementById('training_time').value;
+    
     if (!date || !time) {
         alert('Пожалуйста, заполните дату и время');
         return;
@@ -1231,10 +1087,6 @@ document.getElementById('addTrainingForm').addEventListener('submit', function(e
     const formData = new FormData();
     formData.append('date_time', date + 'T' + time);
     formData.append('max_participants', document.getElementById('max_participants').value);
-    formData.append('event_type', document.getElementById('event_type').value);
-    formData.append('end_time', normalizeTime24(document.getElementById('training_end_time').value));
-    formData.append('venue', document.getElementById('training_venue').value);
-    formData.append('signup_deadline_text', document.getElementById('training_deadline').value);
     
     const modal = bootstrap.Modal.getInstance(document.getElementById('addTrainingModal'));
     
@@ -1407,8 +1259,8 @@ function loadQuickAddPlayers(trainingId) {
                     html += `
                         <div class="col-md-6 mb-3">
                             <div class="card">
-                                <div class="card-body d-flex justify-content-between align-items-start gap-2">
-                                    <div class="form-check flex-grow-1">
+                                <div class="card-body">
+                                    <div class="form-check">
                                         <input class="form-check-input player-checkbox" type="checkbox" 
                                                value="${player.user_id}" id="player-${player.user_id}"
                                                data-username="${player.username || ''}"
@@ -1418,24 +1270,12 @@ function loadQuickAddPlayers(trainingId) {
                                         <label class="form-check-label" for="player-${player.user_id}">
                                             <strong>${player.display_name || player.username || 'Без имени'}</strong>
                                             ${player.goalkeeper ? ' 🥅' : ''}
-                                            ${player.username
-                                                // Когда имени нет, в карточке уже показан сам логин —
-                                                // второй раз его выводить незачем
-                                                ? (player.display_name
-                                                    ? `<span class="text-muted ms-1">@${player.username}</span>`
-                                                    : '')
-                                                : '<span class="text-muted ms-1" title="Логин не указан — бот не сможет написать этому игроку">без логина</span>'}
                                             <br>
                                             <small class="text-muted">
                                                 Последняя запись: ${player.last_registration || 'Не записывался'}
                                             </small>
                                         </label>
                                     </div>
-                                    <button type="button" class="btn btn-sm btn-outline-danger flex-shrink-0"
-                                            onclick="deletePlayer(${player.user_id}, this)"
-                                            title="Удалить игрока из базы вместе с его записями и настройками">
-                                        Удалить
-                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -1460,56 +1300,6 @@ function loadQuickAddPlayers(trainingId) {
         .catch(error => {
             console.error('Error:', error);
             content.innerHTML = '<div class="alert alert-danger">Ошибка загрузки списка игроков</div>';
-        });
-}
-
-// Удаление игрока из базы. Необратимо, поэтому подтверждение спрашивается всегда,
-// а при записях на будущие тренировки — второй раз, уже с их количеством:
-// игрок может стоять в уже опубликованном списке.
-function deletePlayer(userId, button) {
-    const card = button.closest('.col-md-6');
-    const name = card ? card.querySelector('strong').textContent.trim() : 'игрока';
-
-    if (!confirm(`Удалить ${name} из базы?\n\nБудут удалены записи на тренировки, ` +
-                 `сохранённые цвет и амплуа, а также абонементы. Действие необратимо.`)) {
-        return;
-    }
-
-    const send = (force) => fetch(`/players/${userId}${force ? '?force=true' : ''}`, {
-        method: 'DELETE',
-        credentials: 'include'
-    }).then(response => response.json().then(data => ({ status: response.status, data })));
-
-    button.disabled = true;
-    send(false)
-        .then(({ status, data }) => {
-            if (data.success) {
-                if (card) card.remove();
-                updateAddButton();
-                return;
-            }
-            if (status === 409 && data.requires_force) {
-                if (confirm(`${data.error}\n\nВсё равно удалить?`)) {
-                    return send(true).then(({ data: forced }) => {
-                        if (forced.success) {
-                            if (card) card.remove();
-                            updateAddButton();
-                        } else {
-                            alert('Ошибка: ' + (forced.error || 'не удалось удалить'));
-                            button.disabled = false;
-                        }
-                    });
-                }
-                button.disabled = false;
-                return;
-            }
-            alert('Ошибка: ' + (data.error || 'не удалось удалить'));
-            button.disabled = false;
-        })
-        .catch(error => {
-            console.error(error);
-            alert('Не удалось удалить игрока');
-            button.disabled = false;
         });
 }
 
@@ -1690,25 +1480,6 @@ function addSelectedPlayers() {
     });
 }
 
-// Функция для переключения отображения участников прошедших тренировок
-function togglePastParticipants(trainingId) {
-    const participantsRow = document.getElementById(`past-participants-row-${trainingId}`);
-    const participantsContent = document.getElementById(`past-participants-content-${trainingId}`);
-    
-    if (participantsRow.style.display === 'none') {
-        // Показываем строку с участниками
-        participantsRow.style.display = 'table-row';
-        
-        // Загружаем данные об участниках, если еще не загружены
-        if (participantsContent.innerHTML.includes('Загрузка участников')) {
-            loadPastParticipants(trainingId);
-        }
-    } else {
-        // Скрываем строку с участниками
-        participantsRow.style.display = 'none';
-    }
-}
-
 // Функция для загрузки данных об участниках прошедших тренировок
 function loadPastParticipants(trainingId) {
     const participantsContent = document.getElementById(`past-participants-content-${trainingId}`);
@@ -1835,6 +1606,7 @@ function loadPastParticipants(trainingId) {
             }
         })
         .catch(error => {
+            delete participantsContent.closest('.participants-row').dataset.requested;
             participantsContent.innerHTML = '<div class="alert alert-danger">Ошибка загрузки данных об участниках</div>';
             console.error('Error:', error);
         });
@@ -1877,11 +1649,11 @@ function updatePastTrainingStats(trainingId) {
                     const statusCell = row.cells[3]; // Колонка "Статус"
                     if (statusCell) {
                         if (totalCount > 0 && paidCount == totalCount) {
-                            statusCell.innerHTML = '<span class="badge bg-success">✅ Все оплатили</span>';
+                            statusCell.innerHTML = '<span class="badge bg-success">Все оплатили</span>';
                         } else if (totalCount > 0) {
-                            statusCell.innerHTML = '<span class="badge bg-warning">⏳ Есть неоплаченные</span>';
+                            statusCell.innerHTML = '<span class="badge bg-warning">Есть неоплаченные</span>';
                         } else {
-                            statusCell.innerHTML = '<span class="badge bg-secondary">📝 Нет участников</span>';
+                            statusCell.innerHTML = '<span class="badge bg-secondary">Нет участников</span>';
                         }
                     }
                 }
@@ -1914,36 +1686,6 @@ function markParticipantPaid(trainingId, participantId, participantName) {
         console.error('Error:', error);
         alert('Ошибка при обновлении статуса оплаты');
     });
-}
-
-// Автоматически загружаем участников для всех тренировок при загрузке страницы
-document.addEventListener('DOMContentLoaded', function() {
-    // Получаем все ID тренировок из таблицы будущих тренировок
-    const trainingRows = document.querySelectorAll('tr[id^="participants-row-"]');
-    trainingRows.forEach(function(row) {
-        const trainingId = row.id.replace('participants-row-', '');
-        // Загружаем участников для каждой тренировки
-        loadParticipants(trainingId);
-    });
-    
-    // Поля времени — текстовые с 24-часовым форматом ЧЧ:ММ. Проверку делает
-    // атрибут pattern, здесь только удобство ввода: «2130» -> «21:30», «9:30» -> «09:30»
-    document.querySelectorAll('.time-24h').forEach(function(input) {
-        input.addEventListener('input', function() {
-            const digits = this.value.replace(/\D/g, '');
-            if (!this.value.includes(':') && digits.length === 4) {
-                this.value = digits.slice(0, 2) + ':' + digits.slice(2);
-            }
-        });
-        input.addEventListener('blur', function() {
-            this.value = normalizeTime24(this.value);
-        });
-    });
-});
-
-function normalizeTime24(value) {
-    const match = value.trim().match(/^(\d{1,2}):?(\d{2})$/);
-    return match ? match[1].padStart(2, '0') + ':' + match[2] : value.trim();
 }
 
 // Функция для отправки еженедельного поста
@@ -2042,8 +1784,8 @@ function sendWeeklyPost() {
 }
 
 .form-check-input:checked {
-    background-color: #007bff;
-    border-color: #007bff;
+    background-color: var(--accent);
+    border-color: var(--accent);
 }
 
 .btn-success:disabled {
@@ -2061,8 +1803,7 @@ function sendWeeklyPost() {
 
 .jersey-options-grid {
     display: grid;
-    /* шесть цветов в два ряда */
-    grid-template-columns: repeat(3, auto);
+    grid-template-columns: 1fr 1fr;
     gap: 0.25rem 0.5rem;
     justify-items: center;
     margin: 0 auto;
@@ -2083,35 +1824,13 @@ function sendWeeklyPost() {
 .jersey-circle--dark {
     background: #333;
 }
-.jersey-circle--blue {
-    background: #2196F3;
-}
-.jersey-circle--yellow {
-    background: #FFEB3B;
-    border-color: #e0c000;
-}
-.jersey-circle--red {
-    background: #e53935;
-}
-.jersey-circle--green {
-    background: #43a047;
-}
-.roster-preview {
-    white-space: pre-wrap;
-    font-family: inherit;
-    background: #f8f9fa;
-    border: 1px solid #dee2e6;
-    border-radius: 0.375rem;
-    padding: 0.75rem;
-    margin-bottom: 0.5rem;
-}
 .form-check-input:checked + .form-check-label .jersey-circle {
     transform: scale(1.2);
 }
 
 /* Стили для выбора участника */
 tr.selected {
-    background-color: #e3f2fd !important;
+    background-color: #e5f7ea !important;
 }
 
 tr:hover {
@@ -2119,7 +1838,7 @@ tr:hover {
 }
 
 tr.selected:hover {
-    background-color: #bbdefb !important;
+    background-color: #caf0d5 !important;
 }
 
 /* Стили для кнопки переименования */
@@ -2135,18 +1854,6 @@ tr.selected:hover {
 
 .gap-2 > * + * {
     margin-left: 0.5rem;
-}
-
-/* Стили для полей времени */
-.time-24h {
-    font-family: 'Courier New', monospace;
-    font-size: 1.1em;
-    letter-spacing: 0.1em;
-}
-
-.time-24h:focus {
-    border-color: #007bff;
-    box-shadow: 0 0 0 0.2rem rgba(0, 123, 255, 0.25);
 }
 
 .form-text {

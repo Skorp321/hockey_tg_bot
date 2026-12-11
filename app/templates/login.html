@@ -1,29 +1,25 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="row justify-content-center">
-    <div class="col-md-7 col-lg-5">
-        <div class="card login-card">
-            <div class="card-body">
-                <div class="login-intro"><span class="brand-mark" aria-hidden="true">↗</span><div class="eyebrow">Всё начинается с команды</div><h3>С возвращением</h3><p class="page-description">Войдите, чтобы управлять тренировками.</p></div>
-                
-                {% if error %}
-                <div class="alert alert-danger">{{ error }}</div>
-                {% endif %}
-                
-                <form method="POST">
-                    <div class="mb-3">
-                        <label for="username" class="form-label">Имя пользователя</label>
-                        <input type="text" class="form-control" id="username" name="username" autocomplete="username" placeholder="Ваш логин" required>
-                    </div>
-                    <div class="mb-3">
-                        <label for="password" class="form-label">Пароль</label>
-                        <input type="password" class="form-control" id="password" name="password" autocomplete="current-password" placeholder="Введите пароль" required>
-                    </div>
-                    <button type="submit" class="btn btn-primary w-100">Войти</button>
-                </form>
+<section class="signin panel">
+    <div class="hero">{{ brand() }}</div>
+    <div class="credentials">
+        <h1>Вход в админку</h1>
+        {% if error %}
+        <div class="alert alert-danger">{{ error }}</div>
+        {% endif %}
+
+        <form method="POST">
+            <div class="mb-3">
+                <label for="username" class="form-label">Имя пользователя</label>
+                <input type="text" class="form-control" id="username" name="username" autocomplete="username" required>
             </div>
-        </div>
+            <div class="mb-3">
+                <label for="password" class="form-label">Пароль</label>
+                <input type="password" class="form-control" id="password" name="password" autocomplete="current-password" required>
+            </div>
+            <button type="submit" class="btn btn-primary w-100">Войти</button>
+        </form>
     </div>
-</div>
-{% endblock %} 
+</section>
+{% endblock %}

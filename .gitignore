@@ -1,4 +1,4 @@
-training_botvenv
+venv
 training_bot.db
 *.pyc
 .env
