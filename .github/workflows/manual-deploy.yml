@@ -24,37 +24,20 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         if: inputs.action == 'deploy'
       
       - name: Deploy to Production
         if: inputs.action == 'deploy'
-        uses: appleboy/ssh-action@v1.0.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: ${{ secrets.SSH_PORT }}
-          script: |
-            cd ${{ secrets.DEPLOY_PATH }}
-            echo "🔄 Deploying to production..."
-            git pull origin main
+        timeout-minutes: 20
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: bash scripts/deploy.sh
 
-            echo "🗄️  Проверка версии БД (миграция PostgreSQL 13 -> 16, если нужна)..."
-            # Идемпотентно: на уже мигрированной базе сразу выходит с кодом 0.
-            if ! AUTO_YES=1 SKIP_APP_START=1 bash scripts/upgrade-postgres-16.sh < /dev/null; then
-              echo "❌ Миграция БД не удалась. Деплой остановлен."
-              echo "   Данные сохранены: дамп в backups/ и копия volume для отката."
-              exit 1
-            fi
-
-            docker-compose down
-            docker-compose build --no-cache
-            docker-compose up -d
-            docker image prune -f
-            echo "✅ Deploy completed!"
-            docker-compose ps
-      
       - name: Rollback to Previous Version
         if: inputs.action == 'rollback'
         uses: appleboy/ssh-action@v1.0.0
