@@ -7,6 +7,7 @@ load_dotenv()
 class Config:
     SQLALCHEMY_DATABASE_URI = os.getenv('DATABASE_URL', 'sqlite:///training_bot.db')
     TELEGRAM_TOKEN = os.getenv('TELEGRAM_TOKEN')
+    TELEGRAM_PROXY_URL = os.getenv('TELEGRAM_PROXY_URL', '').strip() or None
     SECRET_KEY = os.getenv('SECRET_KEY', 'your_secret_key_here')
     ADMIN_IDS = [int(id.strip()) for id in os.getenv('ADMIN_IDS', '').split(',') if id.strip()]
     ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')

@@ -2,7 +2,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import logging
 
-import httpx
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -23,6 +22,7 @@ from ..models import (
 )
 from ..database import get_db, session_scope
 from ..config import Config
+from ..bot.telegram_client import telegram_client
 from ..bot.weekly_posts import send_weekly_training_post
 from .security import require_login, json_error
 
@@ -329,7 +329,7 @@ async def send_notifications(
 
         # Один клиент на весь цикл: вызовы остаются последовательными, но
         # переиспользуют соединение и больше не блокируют event loop.
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with telegram_client() as client:
             for registration in training.registrations:
                 display_name = registration.display_name or registration.username
 
@@ -1243,7 +1243,7 @@ async def create_message(
                 if Config.MESSAGE_THREAD_ID:
                     send_params['message_thread_id'] = int(Config.MESSAGE_THREAD_ID)
 
-                async with httpx.AsyncClient(timeout=10) as client:
+                async with telegram_client() as client:
                     telegram_response = await client.post(TELEGRAM_SEND_URL, json=send_params)
 
                 # Проверяем ответ от Telegram API
@@ -1447,7 +1447,7 @@ async def send_message_now(
         if Config.MESSAGE_THREAD_ID:
             send_params['message_thread_id'] = int(Config.MESSAGE_THREAD_ID)
 
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with telegram_client() as client:
             telegram_response = await client.post(TELEGRAM_SEND_URL, json=send_params)
 
         # Проверяем ответ от Telegram API

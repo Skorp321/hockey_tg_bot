@@ -1,4 +1,4 @@
-import httpx
+from .telegram_client import telegram_client
 from telegram.request import HTTPXRequest
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, Application
@@ -763,10 +763,11 @@ class TelegramRequest(HTTPXRequest):
         return status, body
 
     def _build_client(self):
-        limits = self._client_kwargs["limits"]
-        limits.keepalive_expiry = 120
-        transport = httpx.AsyncHTTPTransport(limits=limits, retries=3)
-        return httpx.AsyncClient(transport=transport, timeout=self._client_kwargs["timeout"])
+        return telegram_client(
+            timeout=self._client_kwargs["timeout"],
+            limits=self._client_kwargs["limits"],
+            retries=3,
+        )
 
 
 async def stop_bot(application):
