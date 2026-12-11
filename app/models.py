@@ -74,6 +74,13 @@ class TeamAssignment(Base):
         {'extend_existing': True}
     )
 
+class PaymentReminderSchedule(Base):
+    __tablename__ = 'payment_reminder_schedule'
+
+    id = Column(Integer, primary_key=True)
+    starts_at = Column(DateTime, nullable=False)
+
+
 class Training(Base):
     __tablename__ = 'trainings'
     

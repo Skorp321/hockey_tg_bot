@@ -1,27 +1,31 @@
 {% extends "base.html" %}
 
+{% from 'pickers.html' import fields, calendar %}
 {% block content %}
-<h2>Расписание тренировок</h2>
+<section class="hero"><div class="rink" aria-hidden="true"><div class="puck"></div></div>
+<h1>Расписание тренировок</h1>
 
-<div class="mb-4 d-flex justify-content-between">
-    <button type="button" class="btn btn-success" onclick="sendWeeklyPost()">
-        📢 Отправить еженедельный пост
+<div class="actions">
+    <button type="button" class="btn post" onclick="sendWeeklyPost()">
+        <i class="icon send"></i>Еженедельный пост
     </button>
     <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addTrainingModal">
-        Добавить тренировку
+        <i class="icon plus"></i>Добавить тренировку
     </button>
 </div>
+</section>
 
-<!-- Вкладки -->
+<div class="agenda">
+<section class="panel list-panel">
 <ul class="nav nav-tabs" id="trainingTabs" role="tablist">
     <li class="nav-item" role="presentation">
         <button class="nav-link active" id="upcoming-tab" data-bs-toggle="tab" data-bs-target="#upcoming" type="button" role="tab" aria-controls="upcoming" aria-selected="true">
-            📅 Будущие тренировки
+            Предстоящие <span>{{ upcoming_trainings|length }}</span>
         </button>
     </li>
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="past-tab" data-bs-toggle="tab" data-bs-target="#past" type="button" role="tab" aria-controls="past" aria-selected="false">
-            📋 Прошедшие тренировки
+            Прошедшие <span>{{ past_trainings|length }}</span>
         </button>
     </li>
 </ul>
@@ -30,53 +34,59 @@
 <div class="tab-content" id="trainingTabsContent">
     <!-- Вкладка будущих тренировок -->
     <div class="tab-pane fade show active" id="upcoming" role="tabpanel" aria-labelledby="upcoming-tab">
+        {% if upcoming_trainings %}
         <div class="table-responsive">
             <table class="table">
                 <thead>
                     <tr>
                         <th class="text-start">Дата и время</th>
-                        <th class="text-center">Количество участников</th>
+                        <th class="text-center">Участники</th>
                         <th class="text-center">Статус</th>
                         <th class="text-center">Действия</th>
                     </tr>
                 </thead>
                 <tbody id="upcoming-trainings">
                     {% for training in upcoming_trainings %}
-                    <tr>
-                        <td class="text-start">{{ training.date_time.strftime('%d.%m.%Y %H:%M') }}</td>
+                    <tr data-training-id="{{ training.id }}" data-date="{{ training.date_time.strftime('%Y-%m-%d') }}">
+                        <td class="text-start">
+                            <button type="button" class="training-toggle" aria-expanded="false" aria-controls="participants-row-{{ training.id }}">
+                                <i class="icon chevron-right" aria-hidden="true"></i>
+                                {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
+                            </button>
+                        </td>
                         <td class="text-center">{{ training.registrations|length }}/{{ training.max_participants }}</td>
                         <td class="text-center">
                             {% set non_goalkeeper_regs = training.registrations|rejectattr('goalkeeper')|list %}
                             {% set paid_count = non_goalkeeper_regs|selectattr('paid')|list|length %}
                             {% set total_count = non_goalkeeper_regs|length %}
                             {% if total_count > 0 and paid_count == total_count %}
-                                <span class="badge bg-success">✅ Все оплатили</span>
+                                <span class="badge bg-success">Все оплатили</span>
                             {% elif total_count > 0 %}
-                                <span class="badge bg-warning">⏳ Есть неоплаченные</span>
+                                <span class="badge bg-warning">Есть неоплаченные</span>
                             {% else %}
-                                <span class="badge bg-secondary">📝 Нет участников</span>
+                                <span class="badge bg-secondary">Нет участников</span>
                             {% endif %}
                         </td>
                         <td class="text-center">
                             <div class="btn-group" role="group">
                                 <button class="btn btn-sm btn-success" onclick='showQuickAddModal({{ training.id }})' title="Быстрое добавление">
-                                    ➕
+                                    <i class="icon user-round-plus"></i>
                                 </button>
-                                <button class="btn btn-sm btn-info" onclick='toggleParticipants({{ training.id }})' title="Участники">
-                                    👥
+                                <button class="btn btn-sm btn-info" aria-expanded="false" aria-controls="participants-row-{{ training.id }}" title="Участники">
+                                    <i class="icon users"></i>
                                 </button>
                                 <button class="btn btn-sm btn-warning" id="rename-btn-{{ training.id }}" 
                                         onclick='showRenameModal({{ training.id }})' disabled title="Переименовать">
-                                    ✏️
+                                    <i class="icon pencil"></i>
                                 </button>
                                 <button class="btn btn-sm btn-danger" onclick='deleteTraining({{ training.id }})' title="Удалить">
-                                    🗑️
+                                    <i class="icon trash-2"></i>
                                 </button>
                             </div>
                         </td>
                     </tr>
             <!-- Скрытая строка для участников -->
-            <tr id="participants-row-{{ training.id }}" class="participants-row" style="display: table-row;">
+            <tr id="participants-row-{{ training.id }}" class="participants-row" hidden>
                 <td colspan="4">
                     <div class="card">
                         <div class="card-body">
@@ -145,16 +155,24 @@
         </tbody>
     </table>
 </div>
+        {% else %}
+        <div class="empty">
+            <i class="icon calendar-days"></i>
+            <h2>Тренировок пока нет</h2>
+            <p>Добавьте тренировку или выберите дату в календаре.</p>
+        </div>
+        {% endif %}
     </div>
     
     <!-- Вкладка прошедших тренировок -->
     <div class="tab-pane fade" id="past" role="tabpanel" aria-labelledby="past-tab">
+        {% if past_trainings %}
         <div class="table-responsive">
             <table class="table">
                 <thead>
                     <tr>
                         <th class="text-start">Дата и время</th>
-                        <th class="text-center">Количество участников</th>
+                        <th class="text-center">Участники</th>
                         <th class="text-center">Статистика</th>
                         <th class="text-center">Статус</th>
                         <th class="text-center">Действия</th>
@@ -162,8 +180,13 @@
                 </thead>
                 <tbody id="past-trainings">
                     {% for training in past_trainings %}
-                    <tr>
-                        <td class="text-start">{{ training.date_time.strftime('%d.%m.%Y %H:%M') }}</td>
+                    <tr data-training-id="{{ training.id }}" data-date="{{ training.date_time.strftime('%Y-%m-%d') }}">
+                        <td class="text-start">
+                            <button type="button" class="training-toggle" aria-expanded="false" aria-controls="past-participants-row-{{ training.id }}">
+                                <i class="icon chevron-right" aria-hidden="true"></i>
+                                {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
+                            </button>
+                        </td>
                         <td class="text-center">{{ training.registrations|length }}/{{ training.max_participants }}</td>
                         <td class="text-center">
                             {% set non_goalkeeper_regs = training.registrations|rejectattr('goalkeeper')|list %}
@@ -174,26 +197,26 @@
                         </td>
                         <td class="text-center">
                             {% if total_count > 0 and paid_count == total_count %}
-                                <span class="badge bg-success">✅ Все оплатили</span>
+                                <span class="badge bg-success">Все оплатили</span>
                             {% elif total_count > 0 %}
-                                <span class="badge bg-warning">⏳ Есть неоплаченные</span>
+                                <span class="badge bg-warning">Есть неоплаченные</span>
                             {% else %}
-                                <span class="badge bg-secondary">📝 Нет участников</span>
+                                <span class="badge bg-secondary">Нет участников</span>
                             {% endif %}
                         </td>
                         <td class="text-center">
                             <div class="btn-group" role="group">
-                                <button class="btn btn-sm btn-info" onclick='togglePastParticipants({{ training.id }})' title="Участники">
-                                    👥
+                                <button class="btn btn-sm btn-info" aria-expanded="false" aria-controls="past-participants-row-{{ training.id }}" title="Участники">
+                                    <i class="icon users"></i>
                                 </button>
                                 <button class="btn btn-sm btn-secondary" onclick='viewPastTrainingStats({{ training.id }})' title="Статистика">
-                                    📊
+                                    <i class="icon chart-column"></i>
                                 </button>
                             </div>
                         </td>
                     </tr>
                     <!-- Скрытая строка для участников прошедших тренировок -->
-                    <tr id="past-participants-row-{{ training.id }}" class="participants-row" style="display: none;">
+                    <tr id="past-participants-row-{{ training.id }}" class="participants-row" hidden>
                         <td colspan="5">
                             <div class="card">
                                 <div class="card-body">
@@ -215,10 +238,21 @@
                 </tbody>
             </table>
         </div>
+        {% else %}
+        <div class="empty">
+            <i class="icon calendar-days"></i>
+            <h2>Нет прошедших тренировок</h2>
+            <p>Здесь отображаются тренировки за последние 7 дней.</p>
+        </div>
+        {% endif %}
     </div>
 </div>
 
-<!-- Модальное окно для добавления тренировки -->
+</section>
+{{ calendar() }}
+</div>
+<script src="/static/calendar.js" defer></script>
+
 <div class="modal fade" id="addTrainingModal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
@@ -228,15 +262,7 @@
             </div>
             <div class="modal-body">
                 <form id="addTrainingForm" method="POST">
-                    <div class="mb-3">
-                        <label for="training_date" class="form-label">Дата</label>
-                        <input type="date" class="form-control" id="training_date" name="training_date" required>
-                    </div>
-                    <div class="mb-3">
-                        <label for="training_time" class="form-label">Время (12-часовой формат)</label>
-                        <input type="time" class="form-control" id="training_time" name="training_time" step="60" required>
-                        <small class="form-text text-muted">Формат: ЧЧ:ММ (например: 11:30)</small>
-                    </div>
+                    {{ fields('training') }}
                     <div class="mb-3">
                         <label for="max_participants" class="form-label">Максимум участников</label>
                         <input type="number" class="form-control" id="max_participants" name="max_participants" value="22" min="1" required>
@@ -277,7 +303,7 @@
                             </div>
                             <div class="col-md-3">
                                 <button type="button" class="btn btn-success w-100" onclick="addPlayerByUsername()">
-                                    ➕ Добавить
+                                    <i class="icon user-round-plus"></i> Добавить
                                 </button>
                             </div>
                         </div>
@@ -372,25 +398,22 @@ function deleteTraining(trainingId) {
     }
 }
 
-// Функция для переключения отображения участников
-function toggleParticipants(trainingId) {
-    const participantsRow = document.getElementById(`participants-row-${trainingId}`);
-    const participantsContent = document.getElementById(`participants-content-${trainingId}`);
-    const participantsTable = document.getElementById(`participants-table-${trainingId}`);
-    
-    if (participantsRow.style.display === 'none') {
-        // Показываем строку с участниками
-        participantsRow.style.display = 'table-row';
-        
-        // Загружаем данные об участниках, если еще не загружены
-        if (participantsContent.innerHTML.includes('Загрузка участников')) {
-            loadParticipants(trainingId);
-        }
-    } else {
-        // Скрываем строку с участниками
-        participantsRow.style.display = 'none';
-    }
-}
+document.querySelectorAll('tr[data-training-id]').forEach(row => {
+    const details = row.nextElementSibling;
+    const controls = row.querySelectorAll('button[aria-controls]');
+    row.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (button && !button.hasAttribute('aria-controls')) return;
+
+        details.hidden = !details.hidden;
+        controls.forEach(control => control.setAttribute('aria-expanded', String(!details.hidden)));
+        if (details.hidden || details.dataset.requested) return;
+
+        details.dataset.requested = 'true';
+        const load = row.closest('#past-trainings') ? loadPastParticipants : loadParticipants;
+        load(row.dataset.trainingId);
+    });
+});
 
 // Функция для загрузки данных об участниках
 function loadParticipants(trainingId) {
@@ -473,6 +496,7 @@ function loadParticipants(trainingId) {
             }
         })
         .catch(error => {
+            delete participantsContent.closest('.participants-row').dataset.requested;
             participantsContent.innerHTML = '<div class="alert alert-danger">Ошибка загрузки данных об участниках</div>';
             console.error('Error:', error);
         });
@@ -854,7 +878,6 @@ function checkSelectionChanges(trainingId) {
     // Кнопка активна если все майки выбраны И (нет полевых игроков ИЛИ у всех полевых игроков выбрано амплуа)
     const canDistribute = allJerseysSelected && (!hasFieldPlayers || allPositionsSelected);
     
-    console.log(`allJerseysSelected: ${allJerseysSelected}, allTeamsSelected: ${allTeamsSelected}, hasFieldPlayers: ${hasFieldPlayers}, canDistribute: ${canDistribute}`);
     
     if (canDistribute) {
         if (distributeButton) {
@@ -1506,25 +1529,6 @@ function addSelectedPlayers() {
     });
 }
 
-// Функция для переключения отображения участников прошедших тренировок
-function togglePastParticipants(trainingId) {
-    const participantsRow = document.getElementById(`past-participants-row-${trainingId}`);
-    const participantsContent = document.getElementById(`past-participants-content-${trainingId}`);
-    
-    if (participantsRow.style.display === 'none') {
-        // Показываем строку с участниками
-        participantsRow.style.display = 'table-row';
-        
-        // Загружаем данные об участниках, если еще не загружены
-        if (participantsContent.innerHTML.includes('Загрузка участников')) {
-            loadPastParticipants(trainingId);
-        }
-    } else {
-        // Скрываем строку с участниками
-        participantsRow.style.display = 'none';
-    }
-}
-
 // Функция для загрузки данных об участниках прошедших тренировок
 function loadPastParticipants(trainingId) {
     const participantsContent = document.getElementById(`past-participants-content-${trainingId}`);
@@ -1651,6 +1655,7 @@ function loadPastParticipants(trainingId) {
             }
         })
         .catch(error => {
+            delete participantsContent.closest('.participants-row').dataset.requested;
             participantsContent.innerHTML = '<div class="alert alert-danger">Ошибка загрузки данных об участниках</div>';
             console.error('Error:', error);
         });
@@ -1693,11 +1698,11 @@ function updatePastTrainingStats(trainingId) {
                     const statusCell = row.cells[3]; // Колонка "Статус"
                     if (statusCell) {
                         if (totalCount > 0 && paidCount == totalCount) {
-                            statusCell.innerHTML = '<span class="badge bg-success">✅ Все оплатили</span>';
+                            statusCell.innerHTML = '<span class="badge bg-success">Все оплатили</span>';
                         } else if (totalCount > 0) {
-                            statusCell.innerHTML = '<span class="badge bg-warning">⏳ Есть неоплаченные</span>';
+                            statusCell.innerHTML = '<span class="badge bg-warning">Есть неоплаченные</span>';
                         } else {
-                            statusCell.innerHTML = '<span class="badge bg-secondary">📝 Нет участников</span>';
+                            statusCell.innerHTML = '<span class="badge bg-secondary">Нет участников</span>';
                         }
                     }
                 }
@@ -1731,45 +1736,6 @@ function markParticipantPaid(trainingId, participantId, participantName) {
         alert('Ошибка при обновлении статуса оплаты');
     });
 }
-
-// Автоматически загружаем участников для всех тренировок при загрузке страницы
-document.addEventListener('DOMContentLoaded', function() {
-    // Получаем все ID тренировок из таблицы будущих тренировок
-    const trainingRows = document.querySelectorAll('tr[id^="participants-row-"]');
-    trainingRows.forEach(function(row) {
-        const trainingId = row.id.replace('participants-row-', '');
-        // Загружаем участников для каждой тренировки
-        loadParticipants(trainingId);
-    });
-    
-    // Настраиваем поле времени для 24-часового формата
-    const timeInput = document.getElementById('training_time');
-    if (timeInput) {
-        // Устанавливаем атрибуты для принуждения к 24-часовому формату
-        timeInput.setAttribute('step', '60');
-        
-        // Добавляем обработчик для проверки формата
-        timeInput.addEventListener('input', function() {
-            const value = this.value;
-            if (value) {
-                // Проверяем, что время в правильном формате (HH:MM)
-                const timeRegex = /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/;
-                if (!timeRegex.test(value)) {
-                    this.setCustomValidity('Пожалуйста, введите время в формате ЧЧ:ММ (например: 19:30)');
-                } else {
-                    this.setCustomValidity('');
-                }
-            }
-        });
-        
-        // Добавляем подсказку при фокусе
-        timeInput.addEventListener('focus', function() {
-            if (!this.value) {
-                this.placeholder = '19:30';
-            }
-        });
-    }
-});
 
 // Функция для отправки еженедельного поста
 function sendWeeklyPost() {
@@ -1867,8 +1833,8 @@ function sendWeeklyPost() {
 }
 
 .form-check-input:checked {
-    background-color: #007bff;
-    border-color: #007bff;
+    background-color: var(--accent);
+    border-color: var(--accent);
 }
 
 .btn-success:disabled {
@@ -1920,7 +1886,7 @@ function sendWeeklyPost() {
 
 /* Стили для выбора участника */
 tr.selected {
-    background-color: #e3f2fd !important;
+    background-color: #e5f7ea !important;
 }
 
 tr:hover {
@@ -1928,7 +1894,7 @@ tr:hover {
 }
 
 tr.selected:hover {
-    background-color: #bbdefb !important;
+    background-color: #caf0d5 !important;
 }
 
 /* Стили для кнопки переименования */
@@ -1944,18 +1910,6 @@ tr.selected:hover {
 
 .gap-2 > * + * {
     margin-left: 0.5rem;
-}
-
-/* Стили для поля времени */
-#training_time {
-    font-family: 'Courier New', monospace;
-    font-size: 1.1em;
-    letter-spacing: 0.1em;
-}
-
-#training_time:focus {
-    border-color: #007bff;
-    box-shadow: 0 0 0 0.2rem rgba(0, 123, 255, 0.25);
 }
 
 .form-text {

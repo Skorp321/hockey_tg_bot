@@ -65,25 +65,27 @@ async def main():
     # Запускаем фоновую задачу для проверки напоминаний об оплате
     async def payment_reminder_task():
         """Фоновая задача для проверки напоминаний об оплате"""
+        nonlocal bot_app
+        # После неудачного старта восстанавливаем Telegram в фоне, пока работает админка.
+        while bot_app is None:
+            await asyncio.sleep(30)
+            try:
+                bot_app = await start_bot()
+            except Exception as error:
+                print(f"Не удалось подключиться к Telegram: {error}")
+                continue
+            app.state.bot_app = bot_app
+            app.state.bot = bot_app.bot
+
         while True:
             try:
-                if bot_app and bot_app.bot:
-                    await check_payment_reminders(bot_app.bot)
-                else:
-                    print("⚠️ Бот не запущен, пропускаем проверку напоминаний")
-            except Exception as e:
-                print(f"❌ Ошибка в фоновой задаче напоминаний: {e}")
-            
-            # Ждем 30 минут до следующей проверки
-            await asyncio.sleep(30 * 60)
-    
-    # Запускаем фоновую задачу
-    if bot_app:
-        asyncio.create_task(payment_reminder_task())
-        print("🔄 Запущена фоновая задача проверки напоминаний об оплате")
-        
-        # Планировщик сообщений уже запущен в start_bot через start_message_scheduler
-    
+                await check_payment_reminders(bot_app.bot)
+            except Exception as error:
+                print(f"Ошибка в фоновой задаче напоминаний: {error}")
+            await asyncio.sleep(30)
+
+    reminder_task = asyncio.create_task(payment_reminder_task())
+
     # Добавляем обработчики сигналов для корректного завершения
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(
@@ -101,6 +103,9 @@ async def main():
             await bot_app.stop()
             await bot_app.shutdown()
         raise
+    finally:
+        reminder_task.cancel()
+        await asyncio.gather(reminder_task, return_exceptions=True)
 
 if __name__ == "__main__":
     try:

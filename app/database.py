@@ -1,4 +1,7 @@
 from contextlib import asynccontextmanager
+from datetime import datetime
+
+from sqlalchemy import text
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -68,3 +71,10 @@ async def init_models():
     """Создаёт таблицы. Вызывается из run.py до старта бота."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+        # Одна граница для всех перезапусков и экземпляров бота.
+        await conn.execute(
+            text("INSERT INTO payment_reminder_schedule (id, starts_at) "
+                 "VALUES (1, :midnight) ON CONFLICT (id) DO NOTHING"),
+            {"midnight": datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)},
+        )

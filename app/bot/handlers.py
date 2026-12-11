@@ -1,11 +1,11 @@
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, Application
 from telegram.error import NetworkError, TimedOut, BadRequest, Forbidden, Conflict
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
-from ..models import Training, Registration, UserPreferences, Player, TeamAssignment
+from ..models import PaymentReminderSchedule, Training, Registration, UserPreferences, Player, TeamAssignment
 from ..config import Config
 from ..database import session_scope
 from .weekly_posts import send_weekly_training_post
@@ -894,133 +894,100 @@ async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAU
     await query.answer()
     await query.message.reply_text(message, reply_markup=reply_markup)
 
-# Функции для напоминаний об оплате
+TRAINING_DURATION = timedelta(minutes=90)
+REMINDER_INTERVAL = timedelta(hours=1)
+BEFORE_TRAINING = (timedelta(hours=3), timedelta(minutes=90), timedelta(minutes=30))
+
+
+def payment_reminder_due(start, registered_at, last_sent, now):
+    """Допускаем небольшую задержку опроса или повтор после сетевой ошибки."""
+    if now < start:
+        for offset in BEFORE_TRAINING:
+            due = start - offset
+            if due <= now < due + timedelta(minutes=5):
+                return registered_at <= due and (last_sent is None or last_sent < due)
+        return False
+
+    end = start + TRAINING_DURATION
+    return now >= max(end, last_sent or end) + REMINDER_INTERVAL
+
+
 async def send_payment_reminder(session, registration: Registration, training: Training, bot):
-    """Отправляет напоминание об оплате участнику"""
-    display_name = registration.display_name or registration.username or 'Участник'
+    name = registration.display_name or registration.username or 'Участник'
+    date = training.date_time.strftime('%d.%m.%Y в %H:%M')
+    status = 'Начало тренировки' if datetime.now() < training.date_time else 'Прошедшая тренировка'
+    message = (
+        f"💳 *Напоминание об оплате*\n\n"
+        f"Привет, {escape_markdown(name)}!\n\n"
+        f"📅 {status}: {date}\n"
+        "Оплата пока не отмечена. После оплаты нажмите кнопку ниже."
+    )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton('✅ Оплатил тренировку', callback_data=f'pay_{registration.id}')],
+        [InlineKeyboardButton('📋 Мои записи', callback_data='my_registrations')],
+    ])
+    sent = False
     try:
-        # Пропускаем вратарей - им не нужны напоминания об оплате
-        if registration.goalkeeper:
-            logger.info(f"Пропускаем напоминание для вратаря {registration.user_id}")
-            return False
-
-        # Формируем сообщение
-        training_date = training.date_time.strftime('%d.%m.%Y в %H:%M')
-
-        message = f"💳 *Напоминание об оплате*\n\n"
-        message += f"Привет, {escape_markdown(display_name)}!\n\n"
-        message += f"📅 Тренировка: {training_date}\n"
-        message += f"⏰ Прошло уже 1.5 часа с начала тренировки\n"
-        message += f"💰 Пожалуйста, подтвердите оплату тренировки\n\n"
-        message += f"Нажмите кнопку ниже, чтобы отметить оплату:"
-
-        # Создаем клавиатуру с кнопкой оплаты
-        keyboard = {
-            'inline_keyboard': [
-                [{'text': '✅ Оплатил тренировку', 'callback_data': f'pay_{registration.id}'}],
-                [{'text': '📋 Мои записи', 'callback_data': 'my_registrations'}]
-            ]
-        }
-
-        # Отправляем сообщение
         await bot.send_message(
             chat_id=registration.user_id,
             text=message,
             parse_mode='Markdown',
-            reply_markup=InlineKeyboardMarkup(keyboard['inline_keyboard'])
+            reply_markup=keyboard,
         )
+        sent = True
+    except (Forbidden, BadRequest) as error:
+        # Не повторяем запрос к недоступному чату на каждом опросе.
+        logger.warning("Напоминание для записи %s отклонено: %s", registration.id, error)
+    except NetworkError:
+        logger.warning("Ошибка сети при отправке напоминания для записи %s", registration.id)
+        return False
 
-        # Обновляем время последнего напоминания
-        registration.last_payment_reminder = datetime.now()
-        await session.commit()
+    registration.last_payment_reminder = datetime.now()
+    await session.commit()
+    return sent
 
-        logger.info(f"✅ Напоминание об оплате отправлено участнику {display_name} (ID: {registration.user_id})")
-        return True
-
-    except Forbidden as e:
-        logger.warning(f"⚠️ Пользователь {registration.user_id} ({display_name}) заблокировал бота. Напоминания не будут отправляться.")
-        # Обновляем время, чтобы не пытаться отправить снова в ближайшее время
-        registration.last_payment_reminder = datetime.now()
-        await session.commit()
-        return False
-    except BadRequest as e:
-        error_msg = str(e)
-        if "chat not found" in error_msg.lower():
-            logger.warning(f"⚠️ Чат с пользователем {registration.user_id} ({display_name}) не найден. Возможно, пользователь никогда не запускал бота.")
-            # Обновляем время, чтобы не пытаться отправить снова в ближайшее время
-            registration.last_payment_reminder = datetime.now()
-            await session.commit()
-        else:
-            logger.error(f"❌ Некорректный запрос при отправке напоминания участнику {registration.user_id}: {e}")
-        return False
-    except (NetworkError, TimedOut) as e:
-        logger.error(f"❌ Сетевая ошибка при отправке напоминания участнику {registration.user_id}: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"❌ Неожиданная ошибка отправки напоминания участнику {registration.user_id}: {e}")
-        return False
 
 async def check_payment_reminders(bot):
-    """Проверяет и отправляет напоминания об оплате"""
-    try:
-        from datetime import timedelta
+    now = datetime.now()
+    starts_at = select(PaymentReminderSchedule.starts_at).where(
+        PaymentReminderSchedule.id == 1
+    ).scalar_subquery()
+    unpaid = (
+        Registration.paid.is_(False),
+        Registration.goalkeeper.is_(False),
+        Registration.user_id > 0,  # Отрицательные ID временные, до привязки Telegram.
+        Training.date_time >= starts_at,
+        Training.date_time <= now + BEFORE_TRAINING[0],
+    )
+    async with session_scope() as session:
+        candidates = await session.execute(
+            select(Registration.id, Training.date_time, Registration.registered_at,
+                   Registration.last_payment_reminder)
+            .join(Training).where(*unpaid)
+            .order_by(Training.date_time.desc())
+        )
+        due_ids = [
+            reg_id for reg_id, start, registered, last in candidates
+            if payment_reminder_due(start, registered, last, now)
+        ]
 
-        current_time = datetime.now()
-        # Ищем тренировки, которые начались более 1.5 часа назад
-        reminder_time = current_time - timedelta(hours=1, minutes=30)
-
-        async with session_scope() as session:
-            # Находим тренировки, которые начались более 1.5 часа назад
-            trainings_to_check = (await session.execute(
-                select(Training).where(Training.date_time <= reminder_time)
-            )).scalars().all()
-
-            logger.info(f"🔍 Проверка напоминаний об оплате. Найдено тренировок: {len(trainings_to_check)}")
-
-            # Логируем найденные тренировки
-            for training in trainings_to_check:
-                time_since_start = current_time - training.date_time
-                logger.debug(f"   📅 Тренировка {training.id}: {training.date_time.strftime('%d.%m.%Y %H:%M')} (прошло: {time_since_start})")
-
-            total_reminders_sent = 0
-
-            for training in trainings_to_check:
-                # Находим неоплативших участников (исключая вратарей)
-                unpaid_registrations = (await session.execute(
-                    select(Registration)
-                    .where(Registration.training_id == training.id)
-                    .where(Registration.paid.is_(False))
-                    .where(Registration.goalkeeper.is_(False))
-                )).scalars().all()
-
-                logger.debug(f"   👥 Неоплативших участников на тренировке {training.id}: {len(unpaid_registrations)}")
-
-                for registration in unpaid_registrations:
-                    # Проверяем, нужно ли отправлять напоминание
-                    should_send_reminder = False
-
-                    if registration.last_payment_reminder is None:
-                        # Первое напоминание
-                        should_send_reminder = True
-                        logger.info(f"      💳 Первое напоминание для участника {registration.user_id}")
-                    else:
-                        # Проверяем, прошёл ли час с последнего напоминания
-                        time_since_last_reminder = current_time - registration.last_payment_reminder
-                        if time_since_last_reminder >= timedelta(hours=1):
-                            should_send_reminder = True
-                            logger.info(f"      ⏰ Повторное напоминание для участника {registration.user_id} (прошло: {time_since_last_reminder})")
-                        else:
-                            logger.debug(f"      ⏳ Слишком рано для повторного напоминания участнику {registration.user_id} (прошло: {time_since_last_reminder})")
-
-                    if should_send_reminder:
-                        success = await send_payment_reminder(session, registration, training, bot)
-                        if success:
-                            total_reminders_sent += 1
-
-            logger.info(f"📊 Итоги отправки напоминаний об оплате:")
-            logger.info(f"✅ Отправлено напоминаний: {total_reminders_sent}")
-
-            return total_reminders_sent
-
-    except Exception as e:
-        logger.error(f"❌ Ошибка при проверке напоминаний об оплате: {e}")
+    sent = 0
+    for reg_id in due_ids:
+        try:
+            # Перепроверяем оплату и блокируем только одну запись на время отправки.
+            async with session_scope() as session:
+                row = (await session.execute(
+                    select(Registration, Training).join(Training)
+                    .where(Registration.id == reg_id, *unpaid)
+                    .with_for_update(of=Registration, skip_locked=True)
+                )).first()
+                if row is None:
+                    continue
+                registration, training = row
+                if payment_reminder_due(training.date_time, registration.registered_at,
+                                        registration.last_payment_reminder, datetime.now()):
+                    if await send_payment_reminder(session, registration, training, bot):
+                        sent += 1
+        except Exception:
+            logger.exception("Ошибка отправки напоминания для записи %s", reg_id)
+    return sent
