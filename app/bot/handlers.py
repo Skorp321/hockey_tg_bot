@@ -1,6 +1,8 @@
+import httpx
+from telegram.request import HTTPXRequest
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, Application
-from telegram.error import NetworkError, TimedOut, BadRequest, Forbidden, Conflict
+from telegram.error import NetworkError, TimedOut, BadRequest, Forbidden
 from datetime import datetime, timedelta
 import logging
 from sqlalchemy import func, select
@@ -748,13 +750,43 @@ async def return_to_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     await query.message.reply_text('Выберите действие:', reply_markup=reply_markup)
 
-async def start_bot():
-    token = Config.TELEGRAM_TOKEN
-    if not token:
-        raise ValueError("TELEGRAM_TOKEN не установлен в переменных окружения")
+class TelegramRequest(HTTPXRequest):
+    """Сохраняем рабочие соединения и повторяем только установку соединения."""
 
-    # Создаем приложение с настройками для обработки сетевых ошибок
-    application = Application.builder().token(token).build()
+    polling_confirmed = False
+
+    async def do_request(self, url, method, **kwargs):
+        status, body = await super().do_request(url=url, method=method, **kwargs)
+        if url.endswith('/getUpdates') and status == 200 and not self.polling_confirmed:
+            self.polling_confirmed = True
+            logger.info("Telegram подтвердил получение обновлений (getUpdates HTTP 200)")
+        return status, body
+
+    def _build_client(self):
+        limits = self._client_kwargs["limits"]
+        limits.keepalive_expiry = 120
+        transport = httpx.AsyncHTTPTransport(limits=limits, retries=3)
+        return httpx.AsyncClient(transport=transport, timeout=self._client_kwargs["timeout"])
+
+
+async def stop_bot(application):
+    if application.updater.running:
+        await application.updater.stop()
+    if application.running:
+        await application.stop()
+    await application.shutdown()
+
+
+async def start_bot():
+    # Общий пул позволяет использовать соединение getMe и для получения обновлений.
+    request = TelegramRequest(connection_pool_size=16, connect_timeout=3)
+    application = (
+        Application.builder()
+        .token(Config.TELEGRAM_TOKEN)
+        .request(request)
+        .get_updates_request(request)
+        .build()
+    )
 
     # Добавляем обработчики
     application.add_handler(CommandHandler("start", start))
@@ -771,44 +803,26 @@ async def start_bot():
     application.add_handler(CallbackQueryHandler(view_training_participants, pattern="^view_participants$"))
     application.add_handler(CallbackQueryHandler(return_to_start, pattern="^start$"))
 
-    # Настройки для polling с обработкой ошибок
     try:
-        # Запускаем бота без блокировки
         await application.initialize()
         await application.start()
-
-        # Настраиваем polling с параметрами для обработки сетевых ошибок
-        try:
-            await application.updater.start_polling(
-                drop_pending_updates=True,
-                allowed_updates=['message', 'callback_query'],
-                read_timeout=30,
-                write_timeout=30,
-                connect_timeout=30,
-                pool_timeout=30
-            )
-            print("✅ Telegram бот успешно запущен")
-        except Conflict as e:
-            logger.warning(f"⚠️ Конфликт Telegram бота: {e}")
-            logger.warning("⚠️ Возможно, запущен другой экземпляр бота. Бот будет работать в ограниченном режиме.")
-            # Продолжаем работу без polling, но бот все еще может отправлять сообщения
-            print("⚠️ Telegram бот запущен в ограниченном режиме (без polling)")
-
-        # Запускаем планировщик запланированных сообщений
+        await application.updater.start_polling(
+            drop_pending_updates=False,
+            allowed_updates=['message', 'callback_query'],
+            bootstrap_retries=0,
+            connect_timeout=3,
+            read_timeout=15,
+            poll_interval=0.25,
+        )
+        logger.info("Запущен приём обновлений @%s", application.bot.username)
         from .message_scheduler import start_message_scheduler
         await start_message_scheduler(application.bot)
-
         return application
-
-    except Exception as e:
-        print(f"❌ Ошибка при запуске бота: {e}")
-        # Пытаемся корректно завершить приложение
-        try:
-            await application.stop()
-            await application.shutdown()
-        except:
-            pass
+    except BaseException:
+        await stop_bot(application)
+        await request.shutdown()
         raise
+
 
 # Обработчики для новых кнопок
 async def handle_mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
