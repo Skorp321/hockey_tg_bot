@@ -1,0 +1,44 @@
+<div class="modal fade" id="lineup" tabindex="-1" aria-labelledby="lineup-title">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <h5 class="modal-title" id="lineup-title">Составить список</h5>
+                    <div class="text-muted small" id="lineup-date"></div>
+                </div>
+                <button class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <div class="lineup-editor">
+                    <label class="form-label" for="lineup-first">Первая строка</label>
+                    <select class="form-select" id="lineup-first"></select>
+                    <div id="lineup-groups"></div>
+                    <button class="btn btn-outline-success mt-3" id="lineup-add">+ Добавить звено</button>
+                </div>
+                <div class="lineup-preview">
+                    <label class="form-label" for="lineup-text">Предпросмотр</label>
+                    <textarea id="lineup-text" readonly placeholder="Выберите игроков для списка"></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <span class="me-auto text-muted small" id="lineup-count"></span>
+                <span role="status" id="lineup-status"></span>
+                <button class="btn btn-primary" id="lineup-copy">Скопировать список</button>
+            </div>
+        </div>
+    </div>
+</div>
+<template id="lineup-group">
+    <fieldset class="lineup-group">
+        <div class="d-flex align-items-center gap-2">
+            <legend class="m-0 fs-6 fw-bold"></legend>
+            <select class="form-select" aria-label="Цвет звена">
+                <option>Темные</option>
+                <option>Светлые</option>
+            </select>
+            <button class="btn p-2 text-danger" aria-label="Удалить звено" title="Удалить звено">
+                <i class="icon trash-2"></i>
+            </button>
+        </div>
+    </fieldset>
+</template>

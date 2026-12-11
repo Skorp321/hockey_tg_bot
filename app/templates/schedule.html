@@ -90,7 +90,12 @@
                 <td colspan="4">
                     <div class="card">
                         <div class="card-body">
-                            <h6 class="card-title">Список участников тренировки {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}</h6>
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                                <h6 class="mb-0">Участники · {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}</h6>
+                                <button type="button" class="btn btn-primary lineup-open" hidden>
+                                    <i class="icon users me-2"></i>Составить список
+                                </button>
+                            </div>
                             
                             <!-- Таблица вратарей -->
                             <div class="goalkeepers-table-container" id="goalkeepers-table-{{ training.id }}" style="display: none;">
@@ -252,6 +257,8 @@
 {{ calendar() }}
 </div>
 <script src="/static/calendar.js" defer></script>
+{% include "lineup.html" %}
+<script src="/static/lineup.js"></script>
 
 <div class="modal fade" id="addTrainingModal" tabindex="-1">
     <div class="modal-dialog">
@@ -428,6 +435,9 @@ function loadParticipants(trainingId) {
     })
         .then(response => response.json())
         .then(data => {
+            const lineupButton = participantsContent.closest('.card-body').querySelector('.lineup-open');
+            lineupButton.hidden = !data.participants.length;
+            lineupButton.onclick = () => openLineup(trainingId, data);
             if (data.participants.length > 0) {
                 // Разделяем участников на вратарей и полевых игроков
                 const goalkeepers = data.participants.filter(p => p.goalkeeper);
@@ -510,8 +520,6 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
     const effectiveJersey = participant.jersey_type || participant.preferred_jersey_type || '';
     const lightChecked = (effectiveJersey === 'light') ? 'checked' : '';
     const darkChecked = (effectiveJersey === 'dark') ? 'checked' : '';
-    const blueChecked = (effectiveJersey === 'blue') ? 'checked' : '';
-    const yellowChecked = (effectiveJersey === 'yellow') ? 'checked' : '';
     const savedJerseyType = participant.jersey_type || '';
     
     
@@ -533,29 +541,29 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                 <div class="jersey-options-grid">
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="light-${trainingId}-${index}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
+                               id="light-${trainingId}-goalie-${index}"
                                value="light" 
                                data-participant="${participant.name}"
                                data-participant-id="${participant.id}"
                                ${lightChecked}
                                data-saved-jersey="${savedJerseyType}"
                                onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="light-${trainingId}-${index}">
+                        <label class="form-check-label ms-1" for="light-${trainingId}-goalie-${index}">
                             <span class="jersey-circle jersey-circle--light" title="Белая"></span>
                         </label>
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="dark-${trainingId}-${index}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
+                               id="dark-${trainingId}-goalie-${index}"
                                value="dark" 
                                data-participant="${participant.name}"
                                data-participant-id="${participant.id}"
                                ${darkChecked}
                                data-saved-jersey="${savedJerseyType}"
                                onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="dark-${trainingId}-${index}">
+                        <label class="form-check-label ms-1" for="dark-${trainingId}-goalie-${index}">
                             <span class="jersey-circle jersey-circle--dark" title="Чёрная"></span>
                         </label>
                     </div>
@@ -592,7 +600,7 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                 <div class="jersey-options-grid">
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
                                id="light-${trainingId}-${index}" 
                                value="light" 
                                data-participant="${participant.name}"
@@ -606,7 +614,7 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
+                               name="jersey-type-${trainingId}-${participant.id}"
                                id="dark-${trainingId}-${index}" 
                                value="dark" 
                                data-participant="${participant.name}"
@@ -618,41 +626,13 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                             <span class="jersey-circle jersey-circle--dark" title="Чёрная"></span>
                         </label>
                     </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="blue-${trainingId}-${index}" 
-                               value="blue" 
-                               data-participant="${participant.name}"
-                               data-participant-id="${participant.id}"
-                               ${blueChecked}
-                               data-saved-jersey="${savedJerseyType}"
-                               onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="blue-${trainingId}-${index}">
-                            <span class="jersey-circle jersey-circle--blue" title="Синяя"></span>
-                        </label>
-                    </div>
-                    <div class="form-check">
-                        <input class="form-check-input" type="radio" 
-                               name="jersey-type-${trainingId}-${participant.name}" 
-                               id="yellow-${trainingId}-${index}" 
-                               value="yellow" 
-                               data-participant="${participant.name}"
-                               data-participant-id="${participant.id}"
-                               ${yellowChecked}
-                               data-saved-jersey="${savedJerseyType}"
-                               onchange="checkSelectionChanges(${trainingId})">
-                        <label class="form-check-label ms-1" for="yellow-${trainingId}-${index}">
-                            <span class="jersey-circle jersey-circle--yellow" title="Жёлтая"></span>
-                        </label>
-                    </div>
                 </div>
             </td>
             <td class="text-center">
                 <div class="d-flex flex-column align-items-center gap-2">
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="position-type-${trainingId}-${participant.name}" 
+                               name="position-type-${trainingId}-${participant.id}"
                                id="forward-${trainingId}-${index}" 
                                value="forward" 
                                data-participant="${participant.name}"
@@ -666,7 +646,7 @@ function createParticipantRow(participant, index, tbody, trainingId, isGoalkeepe
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="radio" 
-                               name="position-type-${trainingId}-${participant.name}" 
+                               name="position-type-${trainingId}-${participant.id}"
                                id="defender-${trainingId}-${index}" 
                                value="defender" 
                                data-participant="${participant.name}"
@@ -758,10 +738,8 @@ function checkSelectionChanges(trainingId) {
     
         // Проверяем обычных участников
         participantRows.forEach((row, index) => {
-            const lightRadio = row.querySelector(`input[id="light-${trainingId}-${index}"]`);
-            const darkRadio = row.querySelector(`input[id="dark-${trainingId}-${index}"]`);
-            const blueRadio = row.querySelector(`input[id="blue-${trainingId}-${index}"]`);
-            const yellowRadio = row.querySelector(`input[id="yellow-${trainingId}-${index}"]`);
+            const lightRadio = row.querySelector('input[value="light"]');
+            const darkRadio = row.querySelector('input[value="dark"]');
             const forwardRadio = row.querySelector(`input[id="forward-${trainingId}-${index}"]`);
             const defenderRadio = row.querySelector(`input[id="defender-${trainingId}-${index}"]`);
             const participantName = lightRadio ? lightRadio.getAttribute('data-participant') : 'Unknown';
@@ -786,18 +764,6 @@ function checkSelectionChanges(trainingId) {
             participantSelections[participantName] = { jersey: 'dark' };
             jerseySelected = true;
             if (savedJerseyType !== 'dark') {
-                participantChanged = true;
-            }
-        } else if (blueRadio && blueRadio.checked) {
-            participantSelections[participantName] = { jersey: 'blue' };
-            jerseySelected = true;
-            if (savedJerseyType !== 'blue') {
-                participantChanged = true;
-            }
-        } else if (yellowRadio && yellowRadio.checked) {
-            participantSelections[participantName] = { jersey: 'yellow' };
-            jerseySelected = true;
-            if (savedJerseyType !== 'yellow') {
                 participantChanged = true;
             }
         }
@@ -838,8 +804,8 @@ function checkSelectionChanges(trainingId) {
     
     // Проверяем вратарей
     goalkeeperRows.forEach((row, index) => {
-        const lightRadio = row.querySelector(`input[id="light-${trainingId}-${index}"]`);
-        const darkRadio = row.querySelector(`input[id="dark-${trainingId}-${index}"]`);
+        const lightRadio = row.querySelector('input[value="light"]');
+        const darkRadio = row.querySelector('input[value="dark"]');
         const participantName = lightRadio ? lightRadio.getAttribute('data-participant') : 'Unknown';
         
         
@@ -986,19 +952,13 @@ function distributeTeams(trainingId) {
             if (participantsTbody) {
                 const participantRows = participantsTbody.querySelectorAll('tr');
                 participantRows.forEach((row, index) => {
-                    const lightRadio = row.querySelector(`input[id="light-${trainingId}-${index}"]`);
-                    const darkRadio = row.querySelector(`input[id="dark-${trainingId}-${index}"]`);
-                    const blueRadio = row.querySelector(`input[id="blue-${trainingId}-${index}"]`);
-                    const yellowRadio = row.querySelector(`input[id="yellow-${trainingId}-${index}"]`);
+                    const lightRadio = row.querySelector('input[value="light"]');
+                    const darkRadio = row.querySelector('input[value="dark"]');
                     
                     if (lightRadio && lightRadio.checked) {
                         lightRadio.setAttribute('data-saved-jersey', 'light');
                     } else if (darkRadio && darkRadio.checked) {
                         darkRadio.setAttribute('data-saved-jersey', 'dark');
-                    } else if (blueRadio && blueRadio.checked) {
-                        blueRadio.setAttribute('data-saved-jersey', 'blue');
-                    } else if (yellowRadio && yellowRadio.checked) {
-                        yellowRadio.setAttribute('data-saved-jersey', 'yellow');
                     }
                     
                     const forwardRadio = row.querySelector(`input[id="forward-${trainingId}-${index}"]`);
@@ -1016,19 +976,13 @@ function distributeTeams(trainingId) {
             if (goalkeepersTbody) {
                 const goalkeeperRows = goalkeepersTbody.querySelectorAll('tr');
                 goalkeeperRows.forEach((row, index) => {
-                    const lightRadio = row.querySelector(`input[id="light-${trainingId}-${index}"]`);
-                    const darkRadio = row.querySelector(`input[id="dark-${trainingId}-${index}"]`);
-                    const blueRadio = row.querySelector(`input[id="blue-${trainingId}-${index}"]`);
-                    const yellowRadio = row.querySelector(`input[id="yellow-${trainingId}-${index}"]`);
+                    const lightRadio = row.querySelector('input[value="light"]');
+                    const darkRadio = row.querySelector('input[value="dark"]');
                     
                     if (lightRadio && lightRadio.checked) {
                         lightRadio.setAttribute('data-saved-jersey', 'light');
                     } else if (darkRadio && darkRadio.checked) {
                         darkRadio.setAttribute('data-saved-jersey', 'dark');
-                    } else if (blueRadio && blueRadio.checked) {
-                        blueRadio.setAttribute('data-saved-jersey', 'blue');
-                    } else if (yellowRadio && yellowRadio.checked) {
-                        yellowRadio.setAttribute('data-saved-jersey', 'yellow');
                     }
                 });
             }
@@ -1073,13 +1027,10 @@ function distributeTeams(trainingId) {
                 participantRows.forEach((row) => {
                     const lightRadio = row.querySelector('input[type="radio"][value="light"]');
                     const darkRadio = row.querySelector('input[type="radio"][value="dark"]');
-                    const blueRadio = row.querySelector('input[type="radio"][value="blue"]');
-                    const yellowRadio = row.querySelector('input[type="radio"][value="yellow"]');
                     const forwardRadio = row.querySelector('input[type="radio"][value="forward"]');
                     const defenderRadio = row.querySelector('input[type="radio"][value="defender"]');
                     
-                    const hasJersey = (lightRadio && lightRadio.checked) || (darkRadio && darkRadio.checked) || 
-                                      (blueRadio && blueRadio.checked) || (yellowRadio && yellowRadio.checked);
+                    const hasJersey = (lightRadio && lightRadio.checked) || (darkRadio && darkRadio.checked);
                     const hasPosition = (forwardRadio && forwardRadio.checked) || (defenderRadio && defenderRadio.checked);
                     
                     if (hasJersey && hasPosition) {
@@ -1872,13 +1823,6 @@ function sendWeeklyPost() {
 }
 .jersey-circle--dark {
     background: #333;
-}
-.jersey-circle--blue {
-    background: #2196F3;
-}
-.jersey-circle--yellow {
-    background: #FFEB3B;
-    border-color: #e0c000;
 }
 .form-check-input:checked + .form-check-label .jersey-circle {
     transform: scale(1.2);
