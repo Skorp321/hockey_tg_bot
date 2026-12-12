@@ -336,6 +336,8 @@ async def answer_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except BadRequest as error:
             if 'message is not modified' not in str(error).lower():
                 await query.message.reply_text(message, reply_markup=game_keyboard(game.id))
+    if answer == 'yes':
+        await query.message.reply_text('Выберите действие:', reply_markup=get_standard_keyboard())
 
 
 @handle_telegram_errors

@@ -210,10 +210,17 @@ class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
             for line in ['М9 — СБЛ', 'Арена', '16:15', 'Защитники', '1. Иванов', 'Нападающие']:
                 self.assertIn(line, self.messages[-1]['text'])
             await self.click('game_yes_1')
-            self.assertIn('Иванов +', self.messages[-1]['text'])
+            self.assertIn('Иванов +', self.messages[-2]['text'])
+            self.assertEqual(self.callbacks(), ['schedule', 'my_registrations'])
+            await self.click('schedule')
+            await self.click('register_1')
             await self.click('game_yes_1')
+            self.assertEqual(self.callbacks(), ['schedule', 'my_registrations'])
+            await self.click('schedule')
+            await self.click('register_1')
             self.assertEqual(len(await self.registrations()), 1)
             await self.click('game_no_1')
+            self.assertEqual(self.callbacks(), ['game_yes_1', 'game_no_1'])
             self.assertIn('Иванов -', self.messages[-1]['text'])
             self.assertEqual(await self.registrations(), [])
             response = await client.post('/training/1/confirm/43')
@@ -249,7 +256,7 @@ class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(response.json()['success'])
         await self.click('register_1', stale=True)
         await self.click('game_yes_1')
-        self.assertIn('Игрок +', self.messages[-1]['text'])
+        self.assertEqual(self.callbacks(), ['schedule', 'my_registrations'])
         self.assertEqual([r.user_id for r in await self.registrations()], [42])
 
     async def test_full_and_expired_training(self):
