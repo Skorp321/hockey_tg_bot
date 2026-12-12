@@ -3,14 +3,14 @@
 {% from 'pickers.html' import fields, calendar %}
 {% block content %}
 <section class="hero"><div class="rink" aria-hidden="true"><div class="puck"></div></div>
-<h1>Расписание тренировок</h1>
+<h1>Расписание</h1>
 
 <div class="actions">
     <button type="button" class="btn post" onclick="sendWeeklyPost()">
         <i class="icon send"></i>Еженедельный пост
     </button>
     <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addTrainingModal">
-        <i class="icon plus"></i>Добавить тренировку
+        <i class="icon plus"></i>Добавить событие
     </button>
 </div>
 </section>
@@ -51,7 +51,7 @@
                         <td class="text-start">
                             <button type="button" class="training-toggle" aria-expanded="false" aria-controls="participants-row-{{ training.id }}">
                                 <i class="icon chevron-right" aria-hidden="true"></i>
-                                {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
+                                <span>{{ training.date_time.strftime('%d.%m.%Y %H:%M') }}<small class="d-block text-muted">{{ training.event_name }}</small></span>
                             </button>
                         </td>
                         <td class="text-center">{{ training.registrations|length }}/{{ training.max_participants }}</td>
@@ -163,8 +163,8 @@
         {% else %}
         <div class="empty">
             <i class="icon calendar-days"></i>
-            <h2>Тренировок пока нет</h2>
-            <p>Добавьте тренировку или выберите дату в календаре.</p>
+            <h2>Событий пока нет</h2>
+            <p>Добавьте событие или выберите дату в календаре.</p>
         </div>
         {% endif %}
     </div>
@@ -189,7 +189,7 @@
                         <td class="text-start">
                             <button type="button" class="training-toggle" aria-expanded="false" aria-controls="past-participants-row-{{ training.id }}">
                                 <i class="icon chevron-right" aria-hidden="true"></i>
-                                {{ training.date_time.strftime('%d.%m.%Y %H:%M') }}
+                                <span>{{ training.date_time.strftime('%d.%m.%Y %H:%M') }}<small class="d-block text-muted">{{ training.event_name }}</small></span>
                             </button>
                         </td>
                         <td class="text-center">{{ training.registrations|length }}/{{ training.max_participants }}</td>
@@ -246,8 +246,8 @@
         {% else %}
         <div class="empty">
             <i class="icon calendar-days"></i>
-            <h2>Нет прошедших тренировок</h2>
-            <p>Здесь отображаются тренировки за последние 7 дней.</p>
+            <h2>Нет прошедших событий</h2>
+            <p>Здесь отображаются события за последние 7 дней.</p>
         </div>
         {% endif %}
     </div>
@@ -264,11 +264,18 @@
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title">Добавить тренировку</h5>
+                <h5 class="modal-title">Добавить событие</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
                 <form id="addTrainingForm" method="POST">
+                    <div class="mb-3">
+                        <label class="form-label" for="event_type">Тип события</label>
+                        <select class="form-select" id="event_type" name="event_type">
+                            <option value="training">Тренировка</option>
+                            <option value="game">Игра</option>
+                        </select>
+                    </div>
                     {{ fields('training') }}
                     <div class="mb-3">
                         <label for="max_participants" class="form-label">Максимум участников</label>
@@ -390,7 +397,7 @@
 
 <script>
 function deleteTraining(trainingId) {
-    if (confirm('Вы уверены, что хотите удалить эту тренировку?')) {
+    if (confirm('Вы уверены, что хотите удалить это событие?')) {
         fetch(`/training/${trainingId}`, {
             method: 'DELETE',
             credentials: 'include'
@@ -496,7 +503,7 @@ function loadParticipants(trainingId) {
                 // Проверяем изменения после загрузки
                 checkSelectionChanges(trainingId);
             } else {
-                participantsContent.innerHTML = '<div class="alert alert-info text-center">Пока никто не записался на эту тренировку</div>';
+                participantsContent.innerHTML = '<div class="alert alert-info text-center">Пока никто не записался на это событие</div>';
                 participantsTable.style.display = 'none';
                 goalkeepersTable.style.display = 'none';
                 
@@ -1085,6 +1092,7 @@ document.getElementById('addTrainingForm').addEventListener('submit', function(e
     }
     
     const formData = new FormData();
+    formData.append('event_type', document.getElementById('event_type').value);
     formData.append('date_time', date + 'T' + time);
     formData.append('max_participants', document.getElementById('max_participants').value);
     
@@ -1101,12 +1109,12 @@ document.getElementById('addTrainingForm').addEventListener('submit', function(e
             modal.hide(); // Закрываем модальное окно
             location.reload();
         } else {
-            alert('Ошибка при добавлении тренировки: ' + (data.error || 'Неизвестная ошибка'));
+            alert('Ошибка при добавлении события: ' + (data.error || 'Неизвестная ошибка'));
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        alert('Ошибка при добавлении тренировки');
+        alert('Ошибка при добавлении события');
     });
 });
 

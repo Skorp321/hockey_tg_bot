@@ -105,6 +105,12 @@ class Training(Base):
     id = Column(Integer, primary_key=True)
     date_time = Column(DateTime, nullable=False)
     max_participants = Column(Integer, default=10)
+    event_type = Column(String(20), nullable=False, default='training', server_default='training')
+
+    @property
+    def event_name(self):
+        return 'Игра' if self.event_type == 'game' else 'Тренировка'
+
     registrations = relationship('Registration', back_populates='training', cascade='all, delete-orphan')
     team_assignments = relationship('TeamAssignment', cascade='all, delete-orphan')
 

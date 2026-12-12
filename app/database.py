@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -71,6 +71,12 @@ async def init_models():
     """Создаёт таблицы. Вызывается из run.py до старта бота."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+        columns = await conn.run_sync(lambda db: inspect(db).get_columns("trainings"))
+        if not any(column["name"] == "event_type" for column in columns):
+            await conn.execute(text(
+                "ALTER TABLE trainings ADD COLUMN event_type VARCHAR(20) NOT NULL DEFAULT 'training'"
+            ))
 
         # В базах с пятью амплуа нет значений, которые записывает текущая админка.
         if conn.dialect.name == "postgresql":

@@ -261,10 +261,11 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 session.add(new_player)
 
             await session.commit()
-            await query.answer("Вы успешно записались на тренировку!")
+            event = "игру" if training.event_type == "game" else "тренировку"
+            await query.answer(f"Вы успешно записались на {event}!")
 
             # Отправляем сообщение с подтверждением и деталями
-            message = f"✅ Вы записаны на тренировку:\n"
+            message = f"✅ Вы записаны на {event}:\n"
             message += f"📅 {training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
             message += f"👥 Участников: {participants_count + 1}/{training.max_participants}"
 
@@ -286,42 +287,35 @@ async def show_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if username:
             await update_temporary_user_id(session, user_id, username)
 
-        # Получаем все предстоящие тренировки
-        trainings = (await session.execute(
-            select(Training)
-            .options(selectinload(Training.registrations))
+        events = (await session.execute(
+            select(Training, func.count(Registration.id))
+            .outerjoin(Registration)
             .where(Training.date_time > datetime.now())
-            .order_by(Training.date_time)
-        )).scalars().all()
+            .group_by(Training.id)
+            .order_by(Training.date_time, Training.id)
+        )).all()
 
-        if not trainings:
-            await query.answer("Нет запланированных тренировок")
-            message = "В данный момент нет запланированных тренировок"
-            reply_markup = get_standard_keyboard()
-            await query.message.reply_text(message, reply_markup=reply_markup)
-            return
-
-        # Формируем сообщение с расписанием
-        message = "📅 Расписание тренировок:\n\n"
-        for training in trainings:
-            participants = len(training.registrations)
-            message += f"🕒 {training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
-            message += f"👥 Участников: {participants}/{training.max_participants}\n\n"
-
-        # Создаем клавиатуру с кнопками для записи на каждую тренировку (до 5)
-        keyboard = []
-        for training in trainings[:5]:  # Ограничиваем 5 тренировками
-            participants = len(training.registrations)
-            date_str = training.date_time.strftime('%d.%m %H:%M')
-            button_text = f"📅 {date_str} ({participants}/{training.max_participants})"
-            keyboard.append([InlineKeyboardButton(button_text, callback_data=f'register_{training.id}')])
-
-    # Добавляем кнопку возврата в меню
-    keyboard.append([InlineKeyboardButton("🔙 Вернуться в меню", callback_data='start')])
-    reply_markup = InlineKeyboardMarkup(keyboard)
+    if not events:
+        await query.answer("Нет запланированных событий")
+        await query.message.reply_text(
+            "Пока нет предстоящих тренировок и игр", reply_markup=get_standard_keyboard()
+        )
+        return
 
     await query.answer()
-    await query.message.reply_text(message, reply_markup=reply_markup)
+    # Разбиваем длинное расписание, чтобы кнопки оставались рядом со своими датами.
+    page_size = 20
+    for start_index in range(0, len(events), page_size):
+        lines = ["📅 Расписание тренировок и игр"]
+        keyboard = []
+        for event, count in events[start_index:start_index + page_size]:
+            places = f"{count}/{event.max_participants}"
+            lines.append(f"{event.event_name} · {event.date_time:%d.%m.%Y %H:%M}\n👥 Участников: {places}")
+            label = f"{event.event_name} · {event.date_time:%d.%m %H:%M} ({places})"
+            keyboard.append([InlineKeyboardButton(label, callback_data=f'register_{event.id}')])
+        keyboard.append([InlineKeyboardButton("🔙 Вернуться в меню", callback_data='start')])
+        await query.message.reply_text("\n\n".join(lines), reply_markup=InlineKeyboardMarkup(keyboard))
+
 
 @handle_telegram_errors
 async def show_my_registrations(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -372,10 +366,10 @@ async def send_registrations(update: Update, *, acknowledge: bool):
             return
 
         # Формируем сообщение со списком записей
-        message = "🎯 Ваши записи на тренировки:\n\n"
+        message = "🎯 Ваши записи:\n\n"
 
         for i, reg in enumerate(registrations, 1):
-            message += f"{i}. 📅 {reg.training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
+            message += f"{i}. 📅 {reg.training.event_name} · {reg.training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
 
             # Получаем статус team_assigned из таблицы TeamAssignment
             team_assignment = (await session.execute(
@@ -909,7 +903,7 @@ async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAU
             keyboard = []
 
             for i, reg in enumerate(active_registrations, 1):
-                message += f"{i}. 📅 {reg.training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
+                message += f"{i}. 📅 {reg.training.event_name} · {reg.training.date_time.strftime('%d.%m.%Y %H:%M')}\n"
                 keyboard.append([InlineKeyboardButton(
                     f"❌ Отменить {reg.training.date_time.strftime('%d.%m %H:%M')}",
                     callback_data=f'cancel_{reg.id}'

@@ -120,11 +120,15 @@ async def index(
 async def add_training(
     date_time: str = Form(...),
     max_participants: str = Form(...),
+    event_type: str = Form("training"),
     session: AsyncSession = Depends(get_db),
     _: bool = Depends(require_login),
 ):
+    if event_type not in ('training', 'game'):
+        return json_error('Неизвестный тип события', 400)
     try:
         training = Training(
+            event_type=event_type,
             date_time=datetime.strptime(date_time, '%Y-%m-%dT%H:%M'),
             max_participants=int(max_participants),
         )

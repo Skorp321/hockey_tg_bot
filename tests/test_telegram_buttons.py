@@ -162,6 +162,28 @@ class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
                 await self.click('my_registrations')
                 self.assertIn('cancel_registration', self.callbacks())
 
+    async def test_schedule_includes_all_upcoming_games_and_trainings(self):
+        now = datetime.now()
+        async with self.sessions.begin() as session:
+            session.add(Training(date_time=now - timedelta(days=1)))
+            for day in range(23, 0, -1):
+                session.add(Training(date_time=now + timedelta(days=day),
+                                     event_type='game' if day % 2 else 'training'))
+        await self.command()
+        await self.click('schedule')
+        callbacks = []
+        for message in self.messages:
+            self.assertLessEqual(len(message['text']), 4096)
+            buttons = json.loads(message['reply_markup'])['inline_keyboard']
+            for row in buttons[:-1]:
+                callbacks.append(row[0]['callback_data'])
+                label = 'Игра' if len(callbacks) % 2 else 'Тренировка'
+                self.assertIn(label, row[0]['text'])
+            self.assertEqual(buttons[-1][0]['callback_data'], 'start')
+        self.assertEqual(callbacks, [f'register_{i}' for i in range(24, 1, -1)])
+        self.assertIn('игру', await self.click('register_2'))
+        self.assertEqual((await self.registrations())[0].training_id, 2)
+
     async def test_full_and_expired_training(self):
         event = await self.training(user_id=11)
         async with self.sessions.begin() as session:
