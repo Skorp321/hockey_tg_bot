@@ -72,6 +72,11 @@ async def init_models():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
+        # В базах с пятью амплуа нет значений, которые записывает текущая админка.
+        if conn.dialect.name == "postgresql":
+            await conn.execute(text("ALTER TYPE positiontype ADD VALUE IF NOT EXISTS 'forward'"))
+            await conn.execute(text("ALTER TYPE positiontype ADD VALUE IF NOT EXISTS 'defender'"))
+
         # Одна граница для всех перезапусков и экземпляров бота.
         await conn.execute(
             text("INSERT INTO payment_reminder_schedule (id, starts_at) "

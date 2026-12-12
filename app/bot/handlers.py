@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import logging
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
-from ..models import PaymentReminderSchedule, Training, Registration, UserPreferences, Player, TeamAssignment
+from ..models import JerseyType, PaymentReminderSchedule, Training, Registration, UserPreferences, Player, TeamAssignment
 from ..config import Config
 from ..database import session_scope
 from .weekly_posts import send_weekly_training_post
@@ -221,13 +221,15 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
         display_name = user_prefs.display_name if user_prefs and user_prefs.display_name else None
         username = update.effective_user.username or "Без имени"
 
+        jersey = user_prefs.preferred_jersey_type if user_prefs else None
         registration = Registration(
             training_id=training.id,
             user_id=user_id,
             username=username,
             display_name=display_name,
             registered_at=datetime.now(),
-            jersey_type=user_prefs.preferred_jersey_type if user_prefs else None,
+            jersey_type=jersey if jersey in (JerseyType.LIGHT, JerseyType.DARK) else None,
+            position_type=user_prefs.preferred_position_type if user_prefs and not user_prefs.goalkeeper else None,
             goalkeeper=user_prefs.goalkeeper if user_prefs else False
         )
 
@@ -398,7 +400,7 @@ async def send_registrations(update: Update, *, acknowledge: bool):
 
                 # Добавляем информацию об амплуа для полевых игроков
                 if not reg.goalkeeper and reg.position_type:
-                    if reg.position_type.value == 'forward':
+                    if reg.position_type.role == 'forward':
                         position_info = " - Нап"
                     else:
                         position_info = " - Зщ"
@@ -530,7 +532,7 @@ async def view_training_participants(update: Update, context: ContextTypes.DEFAU
                     # Добавляем информацию об амплуа для полевых игроков
                     position_info = ""
                     if reg.position_type:
-                        if reg.position_type.value == 'forward':
+                        if reg.position_type.role == 'forward':
                             position_info = " - Нап"
                         else:
                             position_info = " - Зщ"
@@ -543,6 +545,8 @@ async def view_training_participants(update: Update, context: ContextTypes.DEFAU
                         blue_players.append((display_name, reg.paid, position_info))
                     elif reg.jersey_type.value == 'yellow':
                         yellow_players.append((display_name, reg.paid, position_info))
+                    else:
+                        unassigned.append((display_name, reg.paid))
                 else:
                     unassigned.append((display_name, reg.paid))
 
@@ -687,7 +691,7 @@ async def view_participants(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
                     # Добавляем информацию об амплуа для полевых игроков
                     if not reg.goalkeeper and reg.position_type:
-                        if reg.position_type.value == 'forward':
+                        if reg.position_type.role == 'forward':
                             position_info = " - Нап"
                         else:
                             position_info = " - Зщ"

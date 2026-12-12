@@ -188,7 +188,7 @@ async def get_participants(
             select(UserPreferences).filter_by(user_id=reg.user_id)
         )).scalars().first()
         preferred_jersey = user_prefs.preferred_jersey_type.value if user_prefs and user_prefs.preferred_jersey_type else None
-        preferred_position = user_prefs.preferred_position_type.value if user_prefs and user_prefs.preferred_position_type else None
+        preferred_position = user_prefs.preferred_position_type.role if user_prefs and user_prefs.preferred_position_type else None
 
         participants.append({
             'id': reg.id,
@@ -198,7 +198,7 @@ async def get_participants(
             'name': display_name,
             'registered_at': reg.registered_at.strftime('%d.%m.%Y %H:%M'),
             'jersey_type': reg.jersey_type.value if reg.jersey_type else None,
-            'position_type': reg.position_type.value if reg.position_type else None,
+            'position_type': reg.position_type.role if reg.position_type else None,
             'preferred_jersey_type': preferred_jersey,
             'preferred_position_type': preferred_position,
             'goalkeeper': reg.goalkeeper,
@@ -431,7 +431,7 @@ async def send_notifications(
 
                     # Добавляем амплуа для полевых игроков
                     if not registration.goalkeeper and registration.position_type:
-                        position_text = "Нап" if registration.position_type.value == 'forward' else "Зщ"
+                        position_text = "Нап" if registration.position_type.role == 'forward' else "Зщ"
                         message += f"🏒 Ваше амплуа: {position_text}\n"
 
                     message += f"👥 Всего участников: {len(training.registrations)}/{training.max_participants}"

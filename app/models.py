@@ -47,9 +47,27 @@ class JerseyType(enum.Enum):
     BLUE = "blue"   # Синяя
     YELLOW = "yellow"  # Желтая
 
+    RED = "red"
+    GREEN = "green"
+
+
 class PositionType(enum.Enum):
     FORWARD = "forward"  # Нап
     DEFENDER = "defender"  # Зщ
+
+    LEFT_WING = "lw"
+    CENTER = "c"
+    RIGHT_WING = "rw"
+    LEFT_DEFENSE = "ld"
+    RIGHT_DEFENSE = "rd"
+
+    @property
+    def role(self):
+        """Сохраняем точное амплуа в базе, в интерфейсе показываем две группы."""
+        if self in (PositionType.LEFT_DEFENSE, PositionType.RIGHT_DEFENSE, PositionType.DEFENDER):
+            return "defender"
+        return "forward"
+
 
 class RepeatType(enum.Enum):
     ONCE = "once"

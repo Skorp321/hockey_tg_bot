@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from telegram import Update
 
@@ -131,6 +131,36 @@ class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(r'ivan\_test', self.messages[-1]['text'])
         await self.click('start')
         self.assertEqual(self.callbacks(), ['schedule', 'my_registrations'])
+
+    async def test_registration_with_legacy_preferences(self):
+        await self.training()
+        for position, role, color in [
+            ('rw', 'forward', 'dark'),
+            ('lw', 'forward', 'light'),
+            ('c', 'forward', 'red'),
+            ('ld', 'defender', 'green'),
+            ('rd', 'defender', 'yellow'),
+        ]:
+            with self.subTest(position=position):
+                async with self.sessions.begin() as session:
+                    await session.execute(text('DELETE FROM registrations'))
+                    await session.execute(text('DELETE FROM user_preferences'))
+                    await session.execute(text("""
+                        INSERT INTO user_preferences
+                            (user_id, preferred_position_type, preferred_jersey_type, goalkeeper, updated_at)
+                        VALUES (42, :position, :color, false, CURRENT_TIMESTAMP)
+                    """), {'position': position, 'color': color})
+                await self.command()
+                await self.click('schedule')
+                self.assertIn('успешно', await self.click('register_1'))
+                registration, = await self.registrations()
+                self.assertEqual(registration.position_type.role, role)
+                if color in ('light', 'dark'):
+                    self.assertEqual(registration.jersey_type.value, color)
+                else:
+                    self.assertIsNone(registration.jersey_type)
+                await self.click('my_registrations')
+                self.assertIn('cancel_registration', self.callbacks())
 
     async def test_full_and_expired_training(self):
         event = await self.training(user_id=11)
