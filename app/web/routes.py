@@ -20,6 +20,7 @@ from ..models import (
     ScheduledMessage,
     RepeatType,
 )
+from ..game import confirm_game, game_roster
 from ..database import get_db, session_scope
 from ..config import Config
 from ..bot.telegram_client import telegram_client
@@ -121,6 +122,9 @@ async def add_training(
     date_time: str = Form(...),
     max_participants: str = Form(...),
     event_type: str = Form("training"),
+    game_title: str = Form("", max_length=120),
+    venue: str = Form("", max_length=200),
+    meeting_time: str = Form(""),
     session: AsyncSession = Depends(get_db),
     _: bool = Depends(require_login),
 ):
@@ -132,6 +136,11 @@ async def add_training(
             date_time=datetime.strptime(date_time, '%Y-%m-%dT%H:%M'),
             max_participants=int(max_participants),
         )
+        if event_type == 'game':
+            training.game_title = game_title.strip() or None
+            training.venue = venue.strip() or None
+            if meeting_time:
+                training.meeting_time = datetime.strptime(meeting_time, '%H:%M').strftime('%H:%M')
         session.add(training)
         await session.commit()
 
@@ -211,6 +220,7 @@ async def get_participants(
         })
 
     return {
+        'roster': await game_roster(session, training) if training.event_type == 'game' else None,
         'training_date': training.date_time.strftime('%d.%m.%Y %H:%M'),
         'participants': participants,
         'total': len(participants),
@@ -629,6 +639,40 @@ async def get_quick_add_players(
         return json_error(e, 500)
 
 
+@router.post('/training/{training_id}/confirm/{user_id}')
+async def confirm_player(
+    training_id: int, user_id: int, session: AsyncSession = Depends(get_db),
+    _: bool = Depends(require_login),
+):
+    game = await session.get(Training, training_id, with_for_update=True)
+    if not game or game.event_type != 'game' or game.date_time <= datetime.now():
+        return json_error('Игра уже началась или удалена', 400)
+    try:
+        await confirm_game(session, game, user_id)
+    except ValueError as error:
+        return json_error(error, 400)
+    await session.commit()
+    return {'success': True}
+
+
+@router.post('/player/{user_id}/telegram')
+async def bind_telegram(
+    user_id: int, username: str = Form(...), session: AsyncSession = Depends(get_db),
+    _: bool = Depends(require_login),
+):
+    player = await session.scalar(select(Player).filter_by(user_id=user_id).with_for_update())
+    if not player or user_id >= 0 or player.username:
+        return json_error('Карточка уже привязана или удалена', 400)
+    username = username.strip().lstrip('@')
+    if not username.isascii() or not username.replace('_', '').isalnum() or len(username) > 32:
+        return json_error('Проверьте логин Telegram', 400)
+    if await session.scalar(select(Player.id).where(func.lower(Player.username) == username.lower())):
+        return json_error('Этот логин уже есть в базе игроков', 409)
+    player.username = username
+    await session.commit()
+    return {'success': True}
+
+
 @router.post('/training/{training_id}/bulk-register')
 async def bulk_register_players(
     request: Request,
@@ -640,7 +684,7 @@ async def bulk_register_players(
         training = (await session.execute(
             select(Training)
             .options(selectinload(Training.registrations))
-            .where(Training.id == training_id)
+            .where(Training.id == training_id).with_for_update()
         )).scalars().first()
         if not training:
             return json_error('Training not found', 404)
@@ -652,6 +696,19 @@ async def bulk_register_players(
             return json_error('No players provided', 400)
 
         # Проверяем лимит участников
+        if training.event_type == 'game':
+            if training.date_time <= datetime.now():
+                return json_error('Игра уже началась', 400)
+            try:
+                for uid in {int(player['user_id']) for player in players}:
+                    await confirm_game(session, training, uid)
+                    await session.flush()
+            except ValueError as error:
+                await session.rollback()
+                return json_error(error, 400)
+            await session.commit()
+            return {'success': True, 'message': 'Участие подтверждено'}
+
         current_count = len(training.registrations)
         if current_count + len(players) > training.max_participants:
             return json_error(

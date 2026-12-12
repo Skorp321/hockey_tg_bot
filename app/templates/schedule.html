@@ -97,6 +97,17 @@
                                 </button>
                             </div>
                             
+                            {% if training.event_type == 'game' %}
+                            <section class="attendance mb-3">
+                                <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+                                    <strong class="me-auto">Кто будет на игре</strong>
+                                    <button class="btn btn-outline-success" onclick="showQuickAddModal({{ training.id }})">+ Добавить игрока</button>
+                                    <button class="btn btn-light" onclick="loadParticipants({{ training.id }})">Обновить</button>
+                                </div>
+                                <p>{{ training.game_title or 'Игра' }}{% if training.venue %} · {{ training.venue }}{% endif %}{% if training.meeting_time %} · Сбор в {{ training.meeting_time }}{% endif %}</p>
+                                <div class="game-groups"></div>
+                            </section>
+                            {% endif %}
                             <!-- Таблица вратарей -->
                             <div class="goalkeepers-table-container" id="goalkeepers-table-{{ training.id }}" style="display: none;">
                                 <h6 class="text-primary mb-2">🥅 Вратари</h6>
@@ -259,6 +270,7 @@
 <script src="/static/calendar.js" defer></script>
 {% include "lineup.html" %}
 <script src="/static/lineup.js"></script>
+<script src="/static/game.js" defer></script>
 
 <div class="modal fade" id="addTrainingModal" tabindex="-1">
     <div class="modal-dialog">
@@ -275,6 +287,14 @@
                             <option value="training">Тренировка</option>
                             <option value="game">Игра</option>
                         </select>
+                    </div>
+                    <div id="game-fields" hidden>
+                        <label class="form-label" for="game_title">Название игры</label>
+                        <input id="game_title" name="game_title" class="form-control mb-3" maxlength="120" placeholder="М9 — СБЛ">
+                        <label class="form-label" for="venue">Арена</label>
+                        <input id="venue" name="venue" class="form-control mb-3" maxlength="200" placeholder="ЛК RigaIceLand">
+                        <label class="form-label" for="meeting_time">Время сбора</label>
+                        <input id="meeting_time" name="meeting_time" class="form-control mb-3" placeholder="16:15" inputmode="numeric" pattern="([01][0-9]|2[0-3]):[0-5][0-9]">
                     </div>
                     {{ fields('training') }}
                     <div class="mb-3">
@@ -443,8 +463,31 @@ function loadParticipants(trainingId) {
         .then(response => response.json())
         .then(data => {
             const lineupButton = participantsContent.closest('.card-body').querySelector('.lineup-open');
+            const attendance = participantsContent.closest('.card-body').querySelector('.attendance');
+            if (attendance) {
+                renderAttendance(attendance, data.roster, trainingId);
+                const cells = attendance.closest('.participants-row').previousElementSibling.cells;
+                cells[1].textContent = data.total + '/' + data.max;
+                const badge = cells[2].querySelector('.badge');
+                const field = data.participants.filter(p => !p.goalkeeper);
+                const unpaid = field.some(p => !p.paid);
+                badge.textContent = !field.length ? 'Нет полевых игроков' : unpaid ? 'Есть неоплаченные' : 'Все оплатили';
+                badge.className = 'badge bg-' + (!field.length ? 'secondary' : unpaid ? 'warning' : 'success');
+            }
             lineupButton.hidden = !data.participants.length;
-            lineupButton.onclick = () => openLineup(trainingId, data);
+            lineupButton.onclick = async () => {
+                if (attendance) {
+                    const response = await fetch(`/training/${trainingId}/participants`);
+                    if (!response.ok) return alert('Не удалось проверить состав');
+                    const latest = await response.json();
+                    const ids = players => players.map(player => player.id).sort().join(',');
+                    if (ids(latest.participants) !== ids(data.participants)) {
+                        loadParticipants(trainingId);
+                        return alert('Ответы изменились. Проверьте обновлённый список и откройте состав снова.');
+                    }
+                }
+                openLineup(trainingId, data);
+            };
             if (data.participants.length > 0) {
                 // Разделяем участников на вратарей и полевых игроков
                 const goalkeepers = data.participants.filter(p => p.goalkeeper);
@@ -503,6 +546,7 @@ function loadParticipants(trainingId) {
                 // Проверяем изменения после загрузки
                 checkSelectionChanges(trainingId);
             } else {
+                participantsContent.style.display = '';
                 participantsContent.innerHTML = '<div class="alert alert-info text-center">Пока никто не записался на это событие</div>';
                 participantsTable.style.display = 'none';
                 goalkeepersTable.style.display = 'none';
@@ -1092,7 +1136,13 @@ document.getElementById('addTrainingForm').addEventListener('submit', function(e
     }
     
     const formData = new FormData();
-    formData.append('event_type', document.getElementById('event_type').value);
+    const eventType = document.getElementById('event_type').value;
+    formData.append('event_type', eventType);
+    if (eventType === 'game') {
+        for (const field of ['game_title', 'venue', 'meeting_time']) {
+            formData.append(field, document.getElementById(field).value.trim());
+        }
+    }
     formData.append('date_time', date + 'T' + time);
     formData.append('max_participants', document.getElementById('max_participants').value);
     

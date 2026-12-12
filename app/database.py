@@ -72,11 +72,20 @@ async def init_models():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-        columns = await conn.run_sync(lambda db: inspect(db).get_columns("trainings"))
-        if not any(column["name"] == "event_type" for column in columns):
-            await conn.execute(text(
-                "ALTER TABLE trainings ADD COLUMN event_type VARCHAR(20) NOT NULL DEFAULT 'training'"
-            ))
+        for table, additions in {
+            "trainings": {
+                "event_type": "VARCHAR(20) NOT NULL DEFAULT 'training'",
+                "game_title": "VARCHAR(120)",
+                "venue": "VARCHAR(200)",
+                "meeting_time": "VARCHAR(5)",
+            },
+            "players": {"game_order": "INTEGER", "game_name": "VARCHAR(100)", "game_role": "VARCHAR(20)"},
+        }.items():
+            columns = await conn.run_sync(lambda db: inspect(db).get_columns(table))
+            existing = {column["name"] for column in columns}
+            for name, definition in additions.items():
+                if name not in existing:
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
 
         # В базах с пятью амплуа нет значений, которые записывает текущая админка.
         if conn.dialect.name == "postgresql":

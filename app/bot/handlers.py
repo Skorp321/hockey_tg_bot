@@ -10,6 +10,8 @@ from sqlalchemy.orm import selectinload
 from ..models import JerseyType, PaymentReminderSchedule, Training, Registration, UserPreferences, Player, TeamAssignment
 from ..config import Config
 from ..database import session_scope
+from ..game import confirm_game, decline_game, game_keyboard, game_roster, game_text
+from ..models import TrainingDecline
 from .weekly_posts import send_weekly_training_post
 
 # Настройка логирования
@@ -96,7 +98,7 @@ async def update_temporary_user_id(session, real_user_id, username):
         # Ищем игрока с таким же username и отрицательным (временным) user_id
         temp_player = (await session.execute(
             select(Player)
-            .where(Player.username == username)
+            .where(func.lower(Player.username) == username.lower())
             .where(Player.user_id < 0)
         )).scalars().first()
 
@@ -111,6 +113,9 @@ async def update_temporary_user_id(session, real_user_id, username):
             for reg in registrations:
                 reg.user_id = real_user_id
                 logger.info(f"Обновлена регистрация {reg.id} на тренировку {reg.training_id}")
+
+            for refusal in await session.scalars(select(TrainingDecline).filter_by(user_id=temp_player.user_id)):
+                refusal.user_id = real_user_id
 
             # Обновляем предпочтения пользователя, если есть
             temp_prefs = (await session.execute(
@@ -139,6 +144,10 @@ async def update_temporary_user_id(session, real_user_id, username):
                 temp_player.user_id = real_user_id
             else:
                 # Если есть, объединяем данные и удаляем временного игрока
+                if temp_player.game_order is not None:
+                    real_player.game_order = temp_player.game_order
+                    real_player.game_name = temp_player.game_name
+                    real_player.game_role = temp_player.game_role
                 real_player.total_registrations += temp_player.total_registrations
                 if temp_player.first_registration < real_player.first_registration:
                     real_player.first_registration = temp_player.first_registration
@@ -189,6 +198,17 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if not training:
             await query.answer("Тренировка не найдена или уже прошла")
+            return
+
+        if training.event_type == 'game':
+            if update.effective_chat.type != 'private':
+                await query.answer('Откройте расписание в личном чате бота')
+                return
+            await query.answer()
+            await query.message.reply_text(
+                game_text(training, await game_roster(session, training)),
+                reply_markup=game_keyboard(training.id),
+            )
             return
 
         # Проверяем, не записан ли уже пользователь
@@ -275,6 +295,48 @@ async def register_training(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await session.rollback()
             print(f"Error during registration: {e}")
             await query.answer("Произошла ошибка при записи. Попробуйте позже.")
+
+@handle_telegram_errors
+async def answer_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    user = update.effective_user
+    if update.effective_chat.type != 'private':
+        await query.answer('Ответьте в личном чате бота')
+        return
+    _, answer, game_id = query.data.split('_')
+    async with session_scope() as session:
+        if user.username:
+            await update_temporary_user_id(session, user.id, user.username)
+        game = await session.get(Training, int(game_id), with_for_update=True)
+        if not game or game.event_type != 'game' or game.date_time <= datetime.now():
+            await query.answer('Игра уже началась или удалена')
+            return
+        listed = await session.scalar(select(Player.id).filter_by(user_id=user.id).where(Player.game_order.is_not(None)))
+        if not listed:
+            invited = await session.scalar(select(Registration.id).filter_by(training_id=game.id, user_id=user.id))
+            declined = await session.get(TrainingDecline, (game.id, user.id))
+            if not invited and not declined and await session.scalar(select(Player.id).where(Player.game_order.is_not(None))):
+                await query.answer('Попросите администратора привязать ваш Telegram к фамилии или добавить вас на игру.', show_alert=True)
+                return
+        if answer == 'yes':
+            try:
+                await confirm_game(session, game, user.id, user.username, user.full_name)
+            except ValueError as error:
+                await query.answer(str(error))
+                return
+        else:
+            await decline_game(session, game.id, user.id, user.full_name)
+        await session.commit()
+        message = game_text(game, await game_roster(session, game))
+
+    await query.answer('Буду на игре (+)' if answer == 'yes' else 'Не могу присутствовать (-)')
+    if message != query.message.text:
+        try:
+            await query.edit_message_text(message, reply_markup=game_keyboard(game.id))
+        except BadRequest as error:
+            if 'message is not modified' not in str(error).lower():
+                await query.message.reply_text(message, reply_markup=game_keyboard(game.id))
+
 
 @handle_telegram_errors
 async def show_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -623,7 +685,11 @@ async def cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE
                     session.add(user_prefs)
                 user_prefs.display_name = registration.display_name
 
-            await session.delete(registration)
+            game = await session.get(Training, registration.training_id)
+            if game.event_type == 'game':
+                await decline_game(session, game.id, user_id, update.effective_user.full_name)
+            else:
+                await session.delete(registration)
             await session.commit()
             await query.answer("Запись отменена")
             message = "Ваша запись успешно отменена"
@@ -801,6 +867,7 @@ def build_application():
     application.add_handler(CommandHandler("commands", show_commands))
     application.add_handler(CommandHandler("participants", view_participants))
     application.add_handler(CommandHandler("test_weekly_post", test_weekly_post))
+    application.add_handler(CallbackQueryHandler(answer_game, pattern=r"^game_(yes|no)_\d+$"))
     application.add_handler(CallbackQueryHandler(register_training, pattern=r"^register_\d+$"))
     application.add_handler(CallbackQueryHandler(show_schedule, pattern="^schedule$"))
     application.add_handler(CallbackQueryHandler(show_my_registrations, pattern="^my_registrations$"))
@@ -892,7 +959,10 @@ async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAU
         # Если только одна запись, отменяем её сразу
         if len(active_registrations) == 1:
             registration = active_registrations[0]
-            await session.delete(registration)
+            if registration.training.event_type == 'game':
+                await decline_game(session, registration.training_id, user_id, update.effective_user.full_name)
+            else:
+                await session.delete(registration)
             await session.commit()
             await query.answer("✅ Запись отменена!")
             single_cancelled = True

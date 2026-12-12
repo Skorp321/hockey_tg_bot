@@ -105,6 +105,9 @@ class Training(Base):
     id = Column(Integer, primary_key=True)
     date_time = Column(DateTime, nullable=False)
     max_participants = Column(Integer, default=10)
+    game_title = Column(String(120))
+    venue = Column(String(200))
+    meeting_time = Column(String(5))
     event_type = Column(String(20), nullable=False, default='training', server_default='training')
 
     @property
@@ -113,6 +116,14 @@ class Training(Base):
 
     registrations = relationship('Registration', back_populates='training', cascade='all, delete-orphan')
     team_assignments = relationship('TeamAssignment', cascade='all, delete-orphan')
+
+class TrainingDecline(Base):
+    __tablename__ = 'training_declines'
+
+    training_id = Column(Integer, ForeignKey('trainings.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(BigInteger, primary_key=True)
+    display_name = Column(String(100))
+
 
 class Registration(Base):
     __tablename__ = 'registrations'
@@ -133,6 +144,10 @@ class Registration(Base):
 
 class Player(Base):
     __tablename__ = 'players'
+
+    game_order = Column(Integer)
+    game_name = Column(String(100))
+    game_role = Column(String(20))
     
     id = Column(Integer, primary_key=True)
     user_id = Column(BigInteger, nullable=False, unique=True)  # Telegram user ID

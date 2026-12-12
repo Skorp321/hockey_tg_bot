@@ -310,3 +310,10 @@ tr[data-training-id] { cursor: pointer; }
     .lineup-group { padding: 10px; }
     #lineup-text { height: 260px; }
 }
+
+.game-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 12px; }
+.game-groups > div { background: #f5faf6; padding: 14px; border-radius: 12px; }
+.game-player { display: flex; align-items: center; gap: 6px; min-height: 40px; border-bottom: 1px solid var(--line); }
+.game-player span { overflow-wrap: anywhere; }
+.game-player b { font-size: 19px; }
+.game-player button { margin-left: auto; padding: 4px 8px; white-space: nowrap; font-size: 12px; }

@@ -1,5 +1,6 @@
 import json
 import unittest
+import httpx
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -7,10 +8,11 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from telegram import Update
 
-from app import database
+from app import database, create_app
+from app.web.security import require_login
 from app.bot import handlers
 from app.config import Config
-from app.models import Registration, Training
+from app.models import Player, Registration, Training
 
 
 class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
@@ -46,7 +48,7 @@ class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
         elif endpoint == 'answerCallbackQuery':
             self.answers.append(params.get('text', ''))
             result = True
-        elif endpoint == 'sendMessage':
+        elif endpoint in ('sendMessage', 'editMessageText'):
             self.messages.append(params)
             result = {'message_id': 1, 'date': 1, 'chat': self.chat, 'text': params['text']}
         else:
@@ -181,8 +183,74 @@ class TelegramButtonsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(label, row[0]['text'])
             self.assertEqual(buttons[-1][0]['callback_data'], 'start')
         self.assertEqual(callbacks, [f'register_{i}' for i in range(24, 1, -1)])
-        self.assertIn('игру', await self.click('register_2'))
+        await self.click('register_2')
+        self.assertEqual(await self.registrations(), [])
+        self.assertIn('игре', await self.click('game_yes_2'))
         self.assertEqual((await self.registrations())[0].training_id, 2)
+
+    async def test_game_attendance_and_admin_confirmation(self):
+        now = datetime.now()
+        async with self.sessions.begin() as session:
+            for uid, name, role in [(42, 'Иванов', 'defender'), (43, 'Петров', 'forward')]:
+                session.add(Player(user_id=uid, display_name=name, game_name=name, game_role=role,
+                                   game_order=uid, first_registration=now, last_registration=now))
+        app = create_app()
+        app.dependency_overrides[require_login] = lambda: True
+        async with httpx.AsyncClient(app=app, base_url='http://test') as client:
+            response = await client.post('/training', data={
+                'date_time': (now + timedelta(days=1)).strftime('%Y-%m-%dT17:00'),
+                'event_type': 'game', 'game_title': 'М9 — СБЛ', 'venue': 'Арена',
+                'meeting_time': '16:15', 'max_participants': 2,
+            })
+            self.assertTrue(response.json()['success'])
+            await self.command()
+            await self.click('schedule')
+            await self.click('register_1')
+            self.assertEqual(self.callbacks(), ['game_yes_1', 'game_no_1'])
+            for line in ['М9 — СБЛ', 'Арена', '16:15', 'Защитники', '1. Иванов', 'Нападающие']:
+                self.assertIn(line, self.messages[-1]['text'])
+            await self.click('game_yes_1')
+            self.assertIn('Иванов +', self.messages[-1]['text'])
+            await self.click('game_yes_1')
+            self.assertEqual(len(await self.registrations()), 1)
+            await self.click('game_no_1')
+            self.assertIn('Иванов -', self.messages[-1]['text'])
+            self.assertEqual(await self.registrations(), [])
+            response = await client.post('/training/1/confirm/43')
+            self.assertTrue(response.json()['success'])
+            data = (await client.get('/training/1/participants')).json()
+            self.assertEqual([p['user_id'] for p in data['participants']], [43])
+            self.assertEqual(data['roster']['Защитники'][0]['status'], '-')
+            self.assertTrue((await client.post('/training/1/confirm/42')).json()['success'])
+            await self.command()
+            await self.click('schedule')
+            await self.click('register_1')
+            self.assertIn('Иванов +', self.messages[-1]['text'])
+            self.assertIn('Петров +', self.messages[-1]['text'])
+            self.assertEqual(len(await self.registrations()), 2)
+
+    async def test_game_private_chat_and_binding(self):
+        now = datetime.now()
+        async with self.sessions.begin() as session:
+            session.add(Training(date_time=now + timedelta(days=1), event_type='game', max_participants=2))
+            session.add(Player(user_id=-1, display_name='Игрок', game_order=1, game_role='forward',
+                               first_registration=now, last_registration=now))
+        self.chat['type'] = 'group'
+        for button in ['register_1', 'game_yes_1', 'game_no_1']:
+            self.assertIn('личном чате', await self.click(button, stale=True))
+            self.assertFalse(self.messages)
+        self.chat['type'] = 'private'
+        await self.click('register_1', stale=True)
+        self.assertIn('привязать', await self.click('game_yes_1'))
+        app = create_app()
+        app.dependency_overrides[require_login] = lambda: True
+        async with httpx.AsyncClient(app=app, base_url='http://test') as client:
+            response = await client.post('/player/-1/telegram', data={'username': '@Ivan_Test'})
+            self.assertTrue(response.json()['success'])
+        await self.click('register_1', stale=True)
+        await self.click('game_yes_1')
+        self.assertIn('Игрок +', self.messages[-1]['text'])
+        self.assertEqual([r.user_id for r in await self.registrations()], [42])
 
     async def test_full_and_expired_training(self):
         event = await self.training(user_id=11)
