@@ -18,26 +18,16 @@ on:
         type: string
 
 jobs:
+  deploy:
+    if: inputs.action == 'deploy'
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
+
   manual-action:
+    if: inputs.action != 'deploy'
     name: Execute Manual Action
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        if: inputs.action == 'deploy'
-      
-      - name: Deploy to Production
-        if: inputs.action == 'deploy'
-        timeout-minutes: 20
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-        run: bash scripts/deploy.sh
-
       - name: Rollback to Previous Version
         if: inputs.action == 'rollback'
         uses: appleboy/ssh-action@v1.0.0

@@ -10,8 +10,15 @@ unset SSH_PRIVATE_KEY
 # Повторяем только установку соединения. Серверный сценарий выполняется один раз.
 {
     printf 'cd -- %q\n' "$DEPLOY_PATH"
+    printf 'tested_sha=%q\n' "${GITHUB_SHA:?}"
     cat <<'REMOTE'
-git pull --ff-only origin main
+git fetch origin main
+if [[ "$(git rev-parse FETCH_HEAD)" != "$tested_sha" ]]; then
+    echo "Версия main отличается от проверенного коммита. Деплой остановлен."
+    exit 1
+fi
+git merge --ff-only "$tested_sha"
+test "$(git rev-parse HEAD)" = "$tested_sha"
 AUTO_YES=1 SKIP_APP_START=1 bash scripts/upgrade-postgres-16.sh </dev/null
 
 if docker compose version >/dev/null 2>&1; then

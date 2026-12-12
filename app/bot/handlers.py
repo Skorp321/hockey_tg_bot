@@ -323,6 +323,10 @@ async def show_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @handle_telegram_errors
 async def show_my_registrations(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await send_registrations(update, acknowledge=True)
+
+
+async def send_registrations(update: Update, *, acknowledge: bool):
     query = update.callback_query
     user_id = update.effective_user.id
     username = update.effective_user.username
@@ -358,7 +362,8 @@ async def show_my_registrations(update: Update, context: ContextTypes.DEFAULT_TY
         registrations = list(upcoming_registrations) + list(past_unpaid_registrations)
 
         if not registrations:
-            await query.answer("У вас нет активных записей")
+            if acknowledge:
+                await query.answer("У вас нет активных записей")
             message = "У вас нет активных записей на тренировки"
             reply_markup = get_standard_keyboard()
             await query.message.reply_text(message, reply_markup=reply_markup)
@@ -431,7 +436,8 @@ async def show_my_registrations(update: Update, context: ContextTypes.DEFAULT_TY
     keyboard.append([InlineKeyboardButton("🔙 Вернуться в меню", callback_data='start')])
     reply_markup = InlineKeyboardMarkup(keyboard)
 
-    await query.answer()
+    if acknowledge:
+        await query.answer()
     await query.message.reply_text(message, reply_markup=reply_markup)
 
 async def mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -444,7 +450,7 @@ async def mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
     async with session_scope() as session:
         # Находим регистрацию
         registration = (await session.execute(
-            select(Registration).filter_by(id=registration_id, user_id=user_id)
+            select(Registration).filter_by(id=registration_id, user_id=user_id, goalkeeper=False)
         )).scalars().first()
 
         if not registration:
@@ -462,8 +468,7 @@ async def mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await query.answer("✅ Оплата отмечена!")
 
-    # Сессия закрыта: show_my_registrations открывает свою собственную
-    await show_my_registrations(update, context)
+    await send_registrations(update, acknowledge=False)
 
 async def view_training_participants(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -602,7 +607,11 @@ async def cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE
     async with session_scope() as session:
         # Находим и удаляем регистрацию
         registration = (await session.execute(
-            select(Registration).filter_by(id=reg_id, user_id=user_id)
+            select(Registration).join(Training).where(
+                Registration.id == reg_id,
+                Registration.user_id == user_id,
+                Training.date_time > datetime.now(),
+            )
         )).scalars().first()
 
         if registration:
@@ -778,7 +787,7 @@ async def stop_bot(application):
     await application.shutdown()
 
 
-async def start_bot():
+def build_application():
     # Общий пул позволяет использовать соединение getMe и для получения обновлений.
     request = TelegramRequest(connection_pool_size=16, connect_timeout=3)
     application = (
@@ -804,6 +813,11 @@ async def start_bot():
     application.add_handler(CallbackQueryHandler(view_training_participants, pattern="^view_participants$"))
     application.add_handler(CallbackQueryHandler(return_to_start, pattern="^start$"))
 
+    return application
+
+
+async def start_bot():
+    application = build_application()
     try:
         await application.initialize()
         await application.start()
@@ -821,7 +835,7 @@ async def start_bot():
         return application
     except BaseException:
         await stop_bot(application)
-        await request.shutdown()
+        await application.bot.request.shutdown()
         raise
 
 
@@ -855,8 +869,7 @@ async def handle_mark_payment(update: Update, context: ContextTypes.DEFAULT_TYPE
         training_date = earliest_registration.training.date_time.strftime('%d.%m.%Y %H:%M')
         await query.answer(f"✅ Оплата за {training_date} отмечена!")
 
-    # Сессия закрыта: show_my_registrations открывает свою собственную
-    await show_my_registrations(update, context)
+    await send_registrations(update, acknowledge=False)
 
 async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик кнопки 'Отменить запись'"""
@@ -898,9 +911,8 @@ async def handle_cancel_registration(update: Update, context: ContextTypes.DEFAU
                     callback_data=f'cancel_{reg.id}'
                 )])
 
-    # Сессия закрыта: show_my_registrations открывает свою собственную
     if single_cancelled:
-        await show_my_registrations(update, context)
+        await send_registrations(update, acknowledge=False)
         return
 
     keyboard.append([InlineKeyboardButton("🔙 Назад", callback_data='my_registrations')])

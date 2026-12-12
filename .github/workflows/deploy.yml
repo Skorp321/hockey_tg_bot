@@ -1,6 +1,7 @@
 name: Deploy to Production
 
 on:
+  workflow_call:
   push:
     branches:
       - main
@@ -25,11 +26,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       
-      - name: Run tests
+      - name: Test Telegram buttons and payment reminders
         env:
           TELEGRAM_TOKEN: test
           DATABASE_URL: sqlite+aiosqlite://
-        run: python -m unittest discover -s tests
+        run: python -m unittest discover -s tests -v
 
       - name: Run linting
         run: |
