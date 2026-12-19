@@ -6,7 +6,7 @@ from hypercorn.config import Config as HyperConfig
 from telegram.error import InvalidToken
 
 from app import create_app
-from app.bot.handlers import check_payment_reminders, start_bot, stop_bot
+from app.bot.handlers import check_payment_reminders, ensure_polling, start_bot, stop_bot
 from app.database import init_models
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,10 @@ async def run_telegram(app):
     app.state.bot = bot_app.bot
     try:
         while True:
+            try:
+                await ensure_polling(bot_app)
+            except Exception as error:
+                logger.warning("Ошибка восстановления опроса Telegram: %s", type(error).__name__)
             try:
                 await check_payment_reminders(bot_app.bot)
             except Exception:

@@ -2,9 +2,10 @@ from .telegram_client import telegram_client
 from telegram.request import HTTPXRequest
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, Application
-from telegram.error import NetworkError, TimedOut, BadRequest, Forbidden
+from telegram.error import NetworkError, TimedOut, BadRequest, Forbidden, RetryAfter
 from datetime import datetime, timedelta
 import logging
+from time import monotonic
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 from ..models import JerseyType, PaymentReminderSchedule, Training, Registration, UserPreferences, Player, TeamAssignment
@@ -825,17 +826,32 @@ async def return_to_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     await query.message.reply_text('Выберите действие:', reply_markup=reply_markup)
 
+# Больше таймаута long polling с учётом подключения и паузы повторной попытки.
+POLLING_GRACE = 120
+
+
 class TelegramRequest(HTTPXRequest):
     """Сохраняем рабочие соединения и повторяем только установку соединения."""
 
     polling_confirmed = False
 
-    async def do_request(self, url, method, **kwargs):
-        status, body = await super().do_request(url=url, method=method, **kwargs)
-        if url.endswith('/getUpdates') and status == 200 and not self.polling_confirmed:
+    polling_deadline = 0.0
+
+    async def post(self, url, *args, **kwargs):
+        if not url.endswith('/getUpdates'):
+            return await super().post(url, *args, **kwargs)
+
+        # Учитываем и неудачные попытки, пока Updater сам повторяет запросы.
+        self.polling_deadline = monotonic() + POLLING_GRACE
+        try:
+            result = await super().post(url, *args, **kwargs)
+        except RetryAfter as error:
+            self.polling_deadline = monotonic() + error.retry_after + POLLING_GRACE
+            raise
+        if not self.polling_confirmed:
             self.polling_confirmed = True
             logger.info("Telegram подтвердил получение обновлений (getUpdates HTTP 200)")
-        return status, body
+        return result
 
     def _build_client(self):
         return telegram_client(
@@ -883,19 +899,33 @@ def build_application():
     return application
 
 
+async def ensure_polling(application):
+    """Перезапускаем только опрос, сохраняя очередь и единственный планировщик."""
+    request = application.bot.request
+    if application.updater.running:
+        if monotonic() < request.polling_deadline:
+            return
+        logger.warning("Нет новых запросов getUpdates, перезапускаем опрос Telegram")
+        await application.updater.stop()
+
+    request.polling_confirmed = False
+    request.polling_deadline = monotonic() + POLLING_GRACE
+    await application.updater.start_polling(
+        drop_pending_updates=False,
+        allowed_updates=['message', 'callback_query'],
+        bootstrap_retries=0,
+        connect_timeout=3,
+        read_timeout=15,
+        poll_interval=0.25,
+    )
+
+
 async def start_bot():
     application = build_application()
     try:
         await application.initialize()
         await application.start()
-        await application.updater.start_polling(
-            drop_pending_updates=False,
-            allowed_updates=['message', 'callback_query'],
-            bootstrap_retries=0,
-            connect_timeout=3,
-            read_timeout=15,
-            poll_interval=0.25,
-        )
+        await ensure_polling(application)
         logger.info("Запущен приём обновлений @%s", application.bot.username)
         from .message_scheduler import start_message_scheduler
         await start_message_scheduler(application.bot)
